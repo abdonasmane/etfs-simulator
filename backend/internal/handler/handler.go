@@ -96,6 +96,7 @@ func (h *Handler) registerRoutes() {
 	h.mux.HandleFunc("POST /api/v1/simulate/years", h.handleSimulateByYears)
 	h.mux.HandleFunc("POST /api/v1/simulate/target", h.handleSimulateByTarget)
 	h.mux.HandleFunc("POST /api/v1/simulate/historical", h.handleSimulateHistorical)
+	h.mux.HandleFunc("POST /api/v1/simulate/fire", h.handleFire)
 }
 
 // ErrorResponse is the standard error response.

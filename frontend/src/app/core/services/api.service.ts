@@ -13,6 +13,8 @@ import {
   SimulateByTargetResponse,
   SimulateHistoricalRequest,
   SimulateHistoricalResponse,
+  FireRequest,
+  FireResponse,
   ApiError,
 } from '../models';
 
@@ -88,6 +90,19 @@ export class ApiService {
   simulateHistorical(request: SimulateHistoricalRequest): Observable<SimulateHistoricalResponse> {
     return this.http
       .post<SimulateHistoricalResponse>(`${this.baseUrl}/api/v1/simulate/historical`, request)
+      .pipe(catchError(this.handleError));
+  }
+
+  /**
+   * Plan financial independence: the FIRE number and the saving to reach it.
+   * POST /api/v1/simulate/fire
+   *
+   * @param request - Spending, ages, safety level and ETF selection
+   * @returns Observable with the plan summary, saving ladder and projections
+   */
+  simulateFire(request: FireRequest): Observable<FireResponse> {
+    return this.http
+      .post<FireResponse>(`${this.baseUrl}/api/v1/simulate/fire`, request)
       .pipe(catchError(this.handleError));
   }
 

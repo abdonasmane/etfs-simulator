@@ -30,7 +30,7 @@ export interface SimulationFormData {
   contributionGrowthRate: number;
   /** Fixed annual € increase added to monthly contribution. 0 when user picked the percentage mode. */
   contributionGrowthAmount: number;
-  mode: 'years' | 'target' | 'whatif';
+  mode: 'years' | 'target' | 'whatif' | 'fire';
   years?: number;
   targetYear?: number;
   targetMonth?: number;
@@ -49,6 +49,16 @@ export interface SimulationFormData {
    * The page runs a parallel simulation and renders both on the same chart.
    */
   compareIndexSymbol?: string;
+  /** FIRE mode: monthly spending once retired, in today's euros */
+  monthlySpending?: number;
+  /** FIRE mode: age today */
+  currentAge?: number;
+  /** FIRE mode: age to stop working at */
+  retirementAge?: number;
+  /** FIRE mode: age the money must last until */
+  endAge?: number;
+  /** FIRE mode: share of simulated markets the plan must survive, in percent */
+  successRate?: number;
 }
 
 /**
@@ -60,7 +70,7 @@ interface IndexOption extends SelectOption {
 
 /**
  * Form component for entering simulation parameters.
- * Supports "by years", "by target date", and "what if historical" modes.
+ * Supports "by years", "by target date", "what if historical", and FIRE modes.
  */
 @Component({
   selector: 'app-simulation-form',
@@ -88,7 +98,7 @@ export class SimulationFormComponent implements OnInit {
   @Input() prefill: SimulationFormData | null = null;
 
   form: FormGroup;
-  mode: 'years' | 'target' | 'whatif' = 'years';
+  mode: 'years' | 'target' | 'whatif' | 'fire' = 'years';
   currentYear = new Date().getFullYear();
   currentMonth = new Date().getMonth() + 1; // 1-12
 
@@ -139,6 +149,16 @@ export class SimulationFormComponent implements OnInit {
     { value: 11, label: 'November' },
     { value: 12, label: 'December' },
   ];
+
+  /** Safety levels for a FIRE plan: the share of simulated markets it must survive. */
+  successOptions: SelectOption[] = [
+    { label: '90% of markets', value: 90 },
+    { label: '95% of markets', value: 95, hint: 'Recommended' },
+    { label: '99% of markets', value: 99, hint: 'Very safe' },
+  ];
+
+  /** Selected FIRE safety level, in percent. */
+  selectedSuccessRate = 95;
 
   /** Selected growth option value (-1 = custom %, -2 = custom € amount, else literal preset). */
   selectedGrowthOption = 0;
@@ -191,6 +211,10 @@ export class SimulationFormComponent implements OnInit {
       years: [10, [Validators.required, Validators.min(1), Validators.max(50)]],
       targetYearsFromNow: [10, [Validators.required, Validators.min(1), Validators.max(49)]],
       targetMonth: [12, [Validators.required, Validators.min(1), Validators.max(12)]],
+      monthlySpending: [2200, [Validators.required, Validators.min(1), Validators.max(1000000)]],
+      currentAge: [30, [Validators.required, Validators.min(16), Validators.max(80)]],
+      retirementAge: [50, [Validators.required, Validators.min(17), Validators.max(90)]],
+      endAge: [90, [Validators.required, Validators.min(18), Validators.max(110)]],
     });
 
     this.apiService.getIndexes().subscribe({
@@ -233,7 +257,12 @@ export class SimulationFormComponent implements OnInit {
       years: data.years ?? 10,
       targetMonth: data.targetMonth ?? 12,
       targetYearsFromNow,
+      monthlySpending: data.monthlySpending ?? 2200,
+      currentAge: data.currentAge ?? 30,
+      retirementAge: data.retirementAge ?? 50,
+      endAge: data.endAge ?? 90,
     });
+    if (data.successRate !== undefined) this.selectedSuccessRate = data.successRate;
 
     // Growth mode: -2 fixed €/yr, -1 custom %, else preset percent literal.
     if (data.contributionGrowthAmount > 0) {
@@ -290,6 +319,8 @@ export class SimulationFormComponent implements OnInit {
     const isStatistical = this.mode !== 'whatif';
     return this.returnOptions
       .filter(opt => {
+        // A FIRE plan needs real return history, so no custom rate
+        if (this.mode === 'fire' && opt.value === -1) return false;
         if (!opt.symbol) return true; // Custom Portfolio / Custom rate sentinels
         const info = this.indexInfoBySymbol.get(opt.symbol);
         if (!info) return true; // metadata not yet loaded — keep it visible
@@ -370,8 +401,11 @@ export class SimulationFormComponent implements OnInit {
   }
 
   /** Switch between simulation modes. Comparison only lives in What If. */
-  setMode(mode: 'years' | 'target' | 'whatif'): void {
+  setMode(mode: 'years' | 'target' | 'whatif' | 'fire'): void {
     this.mode = mode;
+    if (mode === 'fire' && this.isCustomReturn) {
+      this.selectedReturnOption = 1;
+    }
     if (mode !== 'whatif') {
       this.selectedCompareReturnOption = null;
       // If the currently picked ETF lacks statistical history, snap to S&P 500
@@ -525,6 +559,14 @@ export class SimulationFormComponent implements OnInit {
     return this.historicalDateValidationError === null;
   }
 
+  /** Validation error for the FIRE ages, or null when they are consistent. */
+  get fireValidationError(): string | null {
+    const { currentAge, retirementAge, endAge } = this.form.value;
+    if (retirementAge <= currentAge) return 'Retirement age must be after your current age';
+    if (endAge <= retirementAge) return 'The money must last past your retirement age';
+    return null;
+  }
+
   /** Handle portfolio allocations change. */
   onPortfolioChange(allocations: AllocationOutput[]): void {
     this.portfolioAllocations = allocations;
@@ -535,6 +577,7 @@ export class SimulationFormComponent implements OnInit {
     if (this.form.invalid) return;
     if (this.isCustomPortfolio && !this.isPortfolioValid) return;
     if (this.mode === 'whatif' && !this.isHistoricalDateValid) return;
+    if (this.mode === 'fire' && (this.fireValidationError || this.isCustomReturn)) return;
 
     const formValue = this.form.value;
     // Only one growth dimension is meaningful per submission (the backend
@@ -571,6 +614,12 @@ export class SimulationFormComponent implements OnInit {
       if (this.canCompare && this.selectedCompareIndexSymbol) {
         data.compareIndexSymbol = this.selectedCompareIndexSymbol;
       }
+    } else if (this.mode === 'fire') {
+      data.monthlySpending = formValue.monthlySpending;
+      data.currentAge = formValue.currentAge;
+      data.retirementAge = formValue.retirementAge;
+      data.endAge = formValue.endAge;
+      data.successRate = this.selectedSuccessRate;
     }
 
     this.simulate.emit(data);

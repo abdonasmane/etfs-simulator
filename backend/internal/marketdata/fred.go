@@ -26,9 +26,9 @@ func NewFREDClient() *FREDClient {
 	}
 }
 
-// FetchSeries fetches a daily FRED series as a map of "2006-01-02" date keys
-// to values. The public CSV export needs no API key. Days without an
-// observation (market holidays) are omitted.
+// FetchSeries fetches a FRED series as a map of "2006-01-02" date keys to
+// values (monthly series are dated on the 1st). The public CSV export needs
+// no API key. Dates without an observation (market holidays) are omitted.
 func (c *FREDClient) FetchSeries(seriesID string) (map[string]float64, error) {
 	resp, err := c.httpClient.Get(fmt.Sprintf("%s?id=%s", c.baseURL, seriesID))
 	if errors.Check(err) {

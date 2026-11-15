@@ -55,6 +55,13 @@ export function encodeSimulationParams(
     if (data.startMonth !== undefined) p.set('startMonth', String(data.startMonth));
     if (data.compareIndexSymbol) p.set('compareEtf', data.compareIndexSymbol);
   }
+  if (data.mode === 'fire') {
+    if (data.monthlySpending !== undefined) p.set('spend', String(data.monthlySpending));
+    if (data.currentAge !== undefined) p.set('age', String(data.currentAge));
+    if (data.retirementAge !== undefined) p.set('retire', String(data.retirementAge));
+    if (data.endAge !== undefined) p.set('until', String(data.endAge));
+    if (data.successRate !== undefined) p.set('success', String(data.successRate));
+  }
 
   // Return source: portfolio > indexSymbol > annualReturnRate. Mutually exclusive.
   if (data.portfolio && data.portfolio.length > 0) {
@@ -82,7 +89,7 @@ export function decodeShowRealValues(params: URLSearchParams): boolean {
  */
 export function decodeSimulationParams(params: URLSearchParams): SimulationFormData | null {
   const mode = params.get('mode');
-  if (mode !== 'years' && mode !== 'target' && mode !== 'whatif') return null;
+  if (mode !== 'years' && mode !== 'target' && mode !== 'whatif' && mode !== 'fire') return null;
 
   const initial = parseFiniteNonNegative(params.get('initial'));
   const monthly = parseFiniteNonNegative(params.get('monthly'));
@@ -107,6 +114,22 @@ export function decodeSimulationParams(params: URLSearchParams): SimulationFormD
     if (tm < 1 || tm > 12) return null;
     data.targetYear = ty;
     data.targetMonth = tm;
+  } else if (mode === 'fire') {
+    const spend = parseNumber(params.get('spend'));
+    const age = parseNumber(params.get('age'));
+    const retire = parseNumber(params.get('retire'));
+    const until = parseNumber(params.get('until')) ?? 90;
+    const success = parseNumber(params.get('success')) ?? 95;
+    if (spend === null || spend <= 0 || age === null || retire === null) return null;
+    if (age < 16 || age > 80 || retire <= age || retire > 90 || until <= retire || until > 110) {
+      return null;
+    }
+    if (success < 50 || success > 99) return null;
+    data.monthlySpending = spend;
+    data.currentAge = age;
+    data.retirementAge = retire;
+    data.endAge = until;
+    data.successRate = success;
   } else {
     const sy = parseNumber(params.get('startYear'));
     if (sy === null || sy < 1993) return null;

@@ -77,7 +77,8 @@ type IndexService struct {
 	client     *YahooClient
 	fredClient *FREDClient
 	cache      map[string]*IndexInfo
-	fx         *fxRates // guarded by cacheMutex
+	fx         *fxRates        // guarded by cacheMutex
+	inflation  map[int]float64 // euro-area HICP by monthKey, guarded by cacheMutex
 	cacheMutex sync.RWMutex
 	lastUpdate time.Time // guarded by cacheMutex
 	cacheTTL   time.Duration
@@ -113,6 +114,17 @@ func (s *IndexService) Initialize() error {
 			slog.String("from", fx.dates[0]),
 			slog.String("to", fx.dates[len(fx.dates)-1]),
 		)
+	}
+
+	if inflation, err := loadEuroInflation(s.fredClient); errors.Check(err) {
+		// A previous refresh's figures are kept; without any, FIRE plans are refused
+		slog.Error("failed to fetch euro-area inflation", slog.String("error", err.Error()))
+	} else {
+		s.cacheMutex.Lock()
+		s.inflation = inflation
+		s.cacheMutex.Unlock()
+
+		slog.Info("loaded euro-area inflation", slog.Int("months", len(inflation)))
 	}
 
 	s.cacheMutex.RLock()

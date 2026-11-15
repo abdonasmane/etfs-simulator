@@ -9,6 +9,7 @@ import {
   ComparisonResult,
   ComparisonSide,
   DailyPoint,
+  FireResponse,
   MonthProjection,
   SimulateHistoricalResponse,
   SimulateSummary,
@@ -18,6 +19,7 @@ import {
   SimulationFormData,
 } from '../../components/simulation-form/simulation-form.component';
 import { SimulationResultsComponent } from '../../components/simulation-results/simulation-results.component';
+import { FireResultsComponent } from '../../components/fire-results/fire-results.component';
 import { ThemeToggleComponent } from '../../../../shared/components/theme-toggle/theme-toggle.component';
 import {
   decodeShowRealValues,
@@ -36,6 +38,7 @@ import {
     CommonModule,
     SimulationFormComponent,
     SimulationResultsComponent,
+    FireResultsComponent,
     ThemeToggleComponent,
   ],
   templateUrl: './simulation-page.component.html',
@@ -90,6 +93,9 @@ export class SimulationPageComponent implements OnInit {
    * and `summary`/`projections` mirror the primary side for legacy display.
    */
   readonly comparison = signal<ComparisonResult | null>(null);
+
+  /** FIRE plan result, set only in FIRE mode; mutually exclusive with `summary`. */
+  readonly fireResult = signal<FireResponse | null>(null);
 
   /** Key that changes on each update to trigger animation */
   readonly resultKey = signal(0);
@@ -174,6 +180,31 @@ export class SimulationPageComponent implements OnInit {
         .subscribe({
           next: response => {
             this.updateResults(response.summary, response.projections);
+          },
+          error: err => {
+            this.error.set(err.message);
+            this.loading.set(false);
+          },
+        });
+    } else if (data.mode === 'fire') {
+      this.apiService
+        .simulateFire({
+          monthlySpending: data.monthlySpending!,
+          currentSavings: data.initialInvestment,
+          currentAge: data.currentAge!,
+          retirementAge: data.retirementAge!,
+          endAge: data.endAge,
+          successRate: data.successRate,
+          portfolio: data.portfolio,
+          indexSymbol: data.indexSymbol,
+        })
+        .subscribe({
+          next: response => {
+            this.comparison.set(null);
+            this.summary.set(null);
+            this.fireResult.set(response);
+            this.resultKey.update(k => (k + 1) % 10000000);
+            this.loading.set(false);
           },
           error: err => {
             this.error.set(err.message);
@@ -270,6 +301,7 @@ export class SimulationPageComponent implements OnInit {
         return;
       }
       this.comparison.set(result);
+      this.fireResult.set(null);
       // Mirror the primary side into legacy summary/projections so existing
       // UI sections (table, milestones) keep working when only the primary
       // succeeded; the comparison-aware view reads `comparison` directly.
@@ -315,6 +347,7 @@ export class SimulationPageComponent implements OnInit {
     dailyPoints: DailyPoint[] = []
   ): void {
     this.comparison.set(null);
+    this.fireResult.set(null);
     this.summary.set(summary);
     this.projections.set(projections);
     this.dailyPoints.set(dailyPoints);

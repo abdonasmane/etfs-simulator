@@ -296,6 +296,99 @@ export interface SimulateHistoricalResponse {
   summary: HistoricalSimulateSummary;
 }
 
+// --- FIRE Plan Types ---
+
+/**
+ * Request for a FIRE (financial independence) plan. All amounts are in today's euros.
+ * POST /api/v1/simulate/fire
+ */
+export interface FireRequest {
+  /** What you need per month once retired */
+  monthlySpending: number;
+
+  /** What you have invested today */
+  currentSavings: number;
+
+  /** Your age today (16-80) */
+  currentAge: number;
+
+  /** The age you want to stop working at (after currentAge, at most 90) */
+  retirementAge: number;
+
+  /** The age the money must last until (default: 90, at most 110) */
+  endAge?: number;
+
+  /** Share of simulated markets the plan must survive, in percent (50-99, default: 95) */
+  successRate?: number;
+
+  /** Portfolio allocations. Takes precedence over indexSymbol. */
+  portfolio?: PortfolioAllocation[];
+
+  /** Index symbol (e.g., "SPY"). Used when portfolio is not provided. */
+  indexSymbol?: string;
+}
+
+/**
+ * Monthly saving needed to retire at a given age.
+ */
+export interface FireLadderStep {
+  retirementAge: number;
+  monthlySaving: number;
+}
+
+/**
+ * The plan's portfolio at the end of a month, in today's euros.
+ */
+export interface FireProjection {
+  year: number;
+  month: number;
+  age: number;
+  retired: boolean;
+  /** Median portfolio value */
+  portfolioValue: number;
+  /** 5th percentile portfolio value */
+  pessimisticValue: number;
+  /** 95th percentile portfolio value */
+  optimisticValue: number;
+}
+
+/**
+ * Headline numbers of a FIRE plan.
+ */
+export interface FireSummary {
+  /** What you need invested on the day you retire */
+  fireNumber: number;
+
+  /** Yearly spending as a percent of the FIRE number */
+  safeWithdrawalRate: number;
+
+  /** Monthly investment until retirement for the whole plan to succeed at successRate; 0 when savings suffice */
+  monthlySaving: number;
+
+  successRate: number;
+  retirementAge: number;
+  endAge: number;
+
+  /** First month of the real-return history used (e.g., "Feb 1999") */
+  dataStartDate: string;
+
+  /** Last month of the real-return history used */
+  dataEndDate: string;
+
+  /** Portfolio breakdown (only present when portfolio was provided) */
+  portfolio?: PortfolioBreakdown[];
+}
+
+/**
+ * Response for a FIRE plan.
+ */
+export interface FireResponse {
+  inputs: FireRequest;
+  summary: FireSummary;
+  ladder: FireLadderStep[];
+  projections: FireProjection[];
+}
+
 // --- Comparison (What If: ETF A vs ETF B) ---
 
 /**

@@ -66,6 +66,7 @@ internal/
   handler/     ServeMux routes, CORS middleware, simulation logic
                  - simulate.go            /years and /target endpoints (statistical projections)
                  - simulate_historical.go /historical endpoint ("what if" using real past prices)
+                 - fire.go                /fire endpoint (FIRE number + required saving, real terms)
                  - indexes.go             /api/v1/indexes (cached metadata)
                  - health.go, handler.go  router + CORS + JSON helpers
   marketdata/  Yahoo Finance + FRED clients, USD→EUR conversion (fx.go), IndexService (in-memory cache, 24h TTL)
@@ -86,6 +87,8 @@ docs/          Auto-generated Swagger (do not edit; `make swagger` regenerates)
 **Adding a new ETF:** append to `DefaultSupportedIndexes` in `internal/marketdata/indexservice.go` (US tickers plain, e.g. `SPY`; non-US use Yahoo exchange suffixes like `.L`, `.DE`). Its Yahoo currency must be USD or EUR — anything else fails conversion and the ETF is skipped. Mirror it in `ETF_CATALOG` in `frontend/src/app/shared/etf-catalog.ts`, the one frontend list the return dropdowns, portfolio allocator, and results legend read.
 
 **Simulation engine — return-rate precedence (in `simulate.go`):** `Portfolio` > `IndexSymbol` > `AnnualReturnRate` (default 7.0). When an `IndexSymbol` or `Portfolio` is supplied, the range is a block bootstrap: 2,000 paths chained from random 12-month blocks of real monthly returns (fixed seed, so results are deterministic), with the 5th/50th/95th percentile per month filling the `*Value` range pointers and `HasRange = true`. Portfolios blend members' returns over the months they all share. Projections start in the current month, and each contribution is invested at the start of its month — the same convention as What If mode.
+
+**FIRE plans (`fire.go`):** run on *real* returns — the index's EUR monthly returns deflated by euro-area HICP (FRED `CP0000EZ19M086NEST`, loaded in `inflation.go`), so every amount is in today's euros. Each bootstrapped path covers saving and retirement. Per path, the money needed at retirement is a closed-form backward recursion and the minimum monthly saving is exact (wealth at retirement is linear in it); the FIRE number and required saving are the `successRate` percentiles across paths, so no search is needed. `planFire` is pure — test it there, not through HTTP.
 
 ### Frontend layout
 
@@ -109,8 +112,8 @@ src/app/
 ### Cross-cutting
 
 - **CORS** is set in `handler.ServeHTTP`. `CORS_ALLOWED_ORIGINS=*` (default) allows any origin; otherwise it does an exact comma-separated allowlist match.
-- **Type contract:** `frontend/src/app/core/models/simulation.model.ts` mirrors the Go DTOs in `backend/internal/handler/simulate.go` and `simulate_historical.go`. **When you change a request/response field on either side, update both.**
-- **Endpoints:** `GET /health`, `GET /api/v1/indexes`, `POST /api/v1/simulate/{years,target,historical}`, `GET /metrics`, `GET /swagger/index.html`.
+- **Type contract:** `frontend/src/app/core/models/simulation.model.ts` mirrors the Go DTOs in `backend/internal/handler/simulate.go`, `simulate_historical.go`, and `fire.go`. **When you change a request/response field on either side, update both.**
+- **Endpoints:** `GET /health`, `GET /api/v1/indexes`, `POST /api/v1/simulate/{years,target,historical,fire}`, `GET /metrics`, `GET /swagger/index.html`.
 
 ## Coding Style
 

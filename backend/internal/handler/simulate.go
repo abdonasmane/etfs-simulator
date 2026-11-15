@@ -240,7 +240,7 @@ func (h *Handler) handleSimulateByYears(w http.ResponseWriter, r *http.Request) 
 			req.MonthlyContribution,
 			startYear, startMonth,
 			totalMonths,
-			ranges.monthlyReturns,
+			returnValues(ranges.monthlyReturns),
 			contributionGrowth, contributionGrowthAmount,
 		)
 		// Add portfolio info if applicable
@@ -372,7 +372,7 @@ func (h *Handler) handleSimulateByTarget(w http.ResponseWriter, r *http.Request)
 			req.MonthlyContribution,
 			startYear, startMonth,
 			totalMonths,
-			ranges.monthlyReturns,
+			returnValues(ranges.monthlyReturns),
 			contributionGrowth, contributionGrowthAmount,
 		)
 		// Add portfolio info if applicable
@@ -622,7 +622,7 @@ const (
 // rangeInputs holds what a range projection needs: the monthly return history
 // to bootstrap from, plus the portfolio details echoed in the summary.
 type rangeInputs struct {
-	monthlyReturns []float64
+	monthlyReturns []marketdata.MonthlyReturn
 	medianReturn   float64
 	breakdown      []PortfolioBreakdown
 	blendedMedian  *float64
@@ -658,12 +658,8 @@ func (h *Handler) resolveRangeInputs(portfolio []PortfolioAllocation, indexSymbo
 				" — under 3 years) for statistical projections. " +
 				"Use What If mode to replay its actual price history.")
 		}
-		monthlyReturns := make([]float64, len(info.MonthlyReturns))
-		for i, r := range info.MonthlyReturns {
-			monthlyReturns[i] = r.Return
-		}
 		inputs = &rangeInputs{
-			monthlyReturns: monthlyReturns,
+			monthlyReturns: info.MonthlyReturns,
 			medianReturn:   info.MedianReturn,
 		}
 	} else {
@@ -684,7 +680,7 @@ func (h *Handler) resolveRangeInputs(portfolio []PortfolioAllocation, indexSymbo
 // portfolioResult holds the blended returns and breakdown for a portfolio.
 type portfolioResult struct {
 	medianReturn   float64
-	monthlyReturns []float64
+	monthlyReturns []marketdata.MonthlyReturn
 	breakdown      []PortfolioBreakdown
 }
 
@@ -744,9 +740,9 @@ func (h *Handler) calculatePortfolioRates(allocations []PortfolioAllocation) (*p
 	}
 	sort.Ints(months)
 
-	monthlyReturns := make([]float64, len(months))
+	monthlyReturns := make([]marketdata.MonthlyReturn, len(months))
 	for i, key := range months {
-		monthlyReturns[i] = blended[key]
+		monthlyReturns[i] = marketdata.MonthlyReturn{Year: key / 12, Month: key%12 + 1, Return: blended[key]}
 	}
 
 	return &portfolioResult{
@@ -754,6 +750,41 @@ func (h *Handler) calculatePortfolioRates(allocations []PortfolioAllocation) (*p
 		monthlyReturns: monthlyReturns,
 		breakdown:      breakdown,
 	}, nil
+}
+
+// returnValues extracts the return series a bootstrap draws from.
+func returnValues(returns []marketdata.MonthlyReturn) []float64 {
+	values := make([]float64, len(returns))
+	for i, r := range returns {
+		values[i] = r.Return
+	}
+	return values
+}
+
+// drawPaths draws bootstrapPaths return paths of the given length from the
+// history (see Range Projections above). Draws go month by month across all
+// paths, so every caller gets the same paths for the same inputs.
+func drawPaths(monthlyReturns []float64, months int) [][]float64 {
+	rng := rand.New(rand.NewPCG(bootstrapSeed, bootstrapSeed))
+
+	paths := make([][]float64, bootstrapPaths)
+	for p := range paths {
+		paths[p] = make([]float64, months)
+	}
+	blockStarts := make([]int, bootstrapPaths)
+
+	for i := range months {
+		offset := i % bootstrapBlockMonths
+		for p := range paths {
+			if offset == 0 {
+				blockStarts[p] = rng.IntN(len(monthlyReturns))
+			}
+			// Blocks starting near the end wrap to the start of the history,
+			// so every month is equally likely to be drawn
+			paths[p][i] = monthlyReturns[(blockStarts[p]+offset)%len(monthlyReturns)]
+		}
+	}
+	return paths
 }
 
 // simulateBootstrap projects the 5th, 50th, and 95th percentile portfolio
@@ -765,28 +796,20 @@ func simulateBootstrap(
 	monthlyReturns []float64,
 	contributionGrowth, contributionGrowthAmount float64,
 ) ([]MonthProjection, SimulateSummary) {
-	rng := rand.New(rand.NewPCG(bootstrapSeed, bootstrapSeed))
+	paths := drawPaths(monthlyReturns, totalMonths)
 
 	balances := make([]float64, bootstrapPaths)
 	for p := range balances {
 		balances[p] = initial
 	}
-	blockStarts := make([]int, bootstrapPaths)
 	sorted := make([]float64, bootstrapPaths)
 
 	projections := make([]MonthProjection, 0, totalMonths)
 	totalContributed := initial
 
 	for i, contribution := range contributionSchedule(monthlyBase, totalMonths, contributionGrowth, contributionGrowthAmount) {
-		offset := i % bootstrapBlockMonths
 		for p := range balances {
-			if offset == 0 {
-				blockStarts[p] = rng.IntN(len(monthlyReturns))
-			}
-			// Blocks starting near the end wrap to the start of the history,
-			// so every month is equally likely to be drawn
-			r := monthlyReturns[(blockStarts[p]+offset)%len(monthlyReturns)]
-			balances[p] = (balances[p] + contribution) * (1 + r)
+			balances[p] = (balances[p] + contribution) * (1 + paths[p][i])
 		}
 		totalContributed += contribution
 

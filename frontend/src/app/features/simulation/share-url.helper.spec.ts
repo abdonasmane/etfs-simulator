@@ -37,6 +37,37 @@ describe('share-url helper', () => {
     expect(params.get('growth')).toBe('2.5');
   });
 
+  it('round-trips a FIRE plan', () => {
+    const data: SimulationFormData = {
+      ...base,
+      mode: 'fire',
+      years: undefined,
+      monthlySpending: 2200,
+      currentAge: 30,
+      retirementAge: 50,
+      endAge: 90,
+      successRate: 95,
+    };
+
+    expect(decodeSimulationParams(encodeSimulationParams(data))).toEqual(data);
+  });
+
+  it('rejects a FIRE plan whose ages are out of order', () => {
+    const params = (retirementAge: number, endAge: number): URLSearchParams =>
+      encodeSimulationParams({
+        ...base,
+        mode: 'fire',
+        monthlySpending: 2200,
+        currentAge: 30,
+        retirementAge,
+        endAge,
+        successRate: 95,
+      });
+
+    expect(decodeSimulationParams(params(30, 90))).toBeNull();
+    expect(decodeSimulationParams(params(50, 50))).toBeNull();
+  });
+
   it('round-trips a portfolio', () => {
     const data: SimulationFormData = {
       ...base,

@@ -1,0 +1,102 @@
+<div class="fire-results">
+  <!-- Hero: the FIRE number and the saving to reach it -->
+  <div class="hero-result">
+    <div class="hero-label">To stop working at {{ result.summary.retirementAge }} you need</div>
+    <div class="hero-value">
+      {{ result.summary.fireNumber | currency: 'EUR' : 'symbol' : '1.0-0' }}
+    </div>
+    <div class="hero-sublabel">
+      invested, lasting to {{ result.summary.endAge }} in {{ result.summary.successRate }}% of
+      simulated markets — a {{ result.summary.safeWithdrawalRate | number: '1.1-2' }}% withdrawal
+      rate
+    </div>
+
+    <div class="hero-plan">
+      @if (alreadyThere) {
+        You're already there: your current savings fund this plan.
+      } @else {
+        Starting from
+        {{ result.inputs.currentSavings | currency: 'EUR' : 'symbol' : '1.0-0' }} at
+        {{ result.inputs.currentAge }}, invest
+        <strong>{{ result.summary.monthlySaving | currency: 'EUR' : 'symbol' : '1.0-0' }}</strong>
+        a month for {{ yearsSaving }} years
+      }
+    </div>
+  </div>
+
+  <!-- Lifetime chart -->
+  <div class="chart-container">
+    <canvas #chartCanvas></canvas>
+  </div>
+
+  <!-- Save more, stop earlier -->
+  <div class="ladder-section">
+    <h3>Put away more, stop earlier</h3>
+    <div class="ladder-grid">
+      @for (step of ladderHighlights; track step.retirementAge) {
+        <div
+          class="ladder-card"
+          [class.current]="step.retirementAge === result.summary.retirementAge"
+        >
+          <div class="ladder-saving">
+            {{ step.monthlySaving | currency: 'EUR' : 'symbol' : '1.0-0' }}
+            <span class="ladder-unit">/ month</span>
+          </div>
+          <div class="ladder-age">stop at {{ step.retirementAge }}</div>
+        </div>
+      }
+    </div>
+
+    <label class="affordable" for="affordableSaving">
+      I can invest
+      <span class="input-with-prefix">
+        <span class="prefix">€</span>
+        <input
+          id="affordableSaving"
+          type="number"
+          min="0"
+          step="50"
+          placeholder="1000"
+          [ngModel]="affordableSaving()"
+          (ngModelChange)="onAffordableSavingChange($event)"
+        />
+      </span>
+      a month
+    </label>
+    @if (affordableSaving() !== null) {
+      <div class="affordable-answer fade-in">
+        @if (earliestAffordableAge !== null) {
+          You could stop working at <strong>{{ earliestAffordableAge }}</strong
+          >.
+        } @else {
+          Not enough to stop before {{ result.summary.endAge }} — try spending less or a longer
+          horizon.
+        }
+      </div>
+    }
+  </div>
+
+  <!-- Methodology -->
+  <details class="how-it-works">
+    <summary>How this works</summary>
+    <p>
+      We replay {{ assetLabel }}'s real monthly returns in euros from
+      {{ result.summary.dataStartDate }} to {{ result.summary.dataEndDate }}, after euro-area
+      inflation, so every amount here is in today's money. 2,000 lifetimes are built by chaining
+      random 12-month stretches of that history, covering both the years you save and the years you
+      spend.
+    </p>
+    <p>
+      The FIRE number is what you need on the day you retire for withdrawals of
+      {{ result.inputs.monthlySpending | currency: 'EUR' : 'symbol' : '1.0-0' }} a month to last to
+      {{ result.summary.endAge }} in {{ result.summary.successRate }}% of those lifetimes. The
+      monthly saving is what makes the whole plan — saving and spending — succeed just as often, so
+      bad markets before you retire count too.
+    </p>
+    <p class="caveat">
+      History since {{ result.summary.dataStartDate }} is a single era of markets. The plan assumes
+      steady spending and saving in today's euros and leaves out taxes, pensions, and any income in
+      retirement. It is an estimate, not financial advice.
+    </p>
+  </details>
+</div>

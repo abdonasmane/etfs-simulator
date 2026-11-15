@@ -8,11 +8,12 @@ Investment growth calculator using real historical data from Yahoo Finance. Supp
 
 ## Features
 
-Three simulation modes:
+Four simulation modes:
 
 - **By Duration** — project growth over N years with pessimistic/median/optimistic ranges bootstrapped from real monthly returns
 - **By Target Date** — simulate until a specific date
 - **What If (Historical)** — replay a strategy on real daily prices from a chosen start date
+- **FIRE** — how much you need to stop working, the monthly saving to get there, and how saving more moves your retirement age
 
 Other things it does:
 
@@ -93,6 +94,10 @@ For each month (starting with the current one), on every path:
 
 The backend fetches daily prices, walks every trading day, applies your contribution on the first trading day of each month, and emits both a `DailyPoint[]` array (for the chart) and monthly snapshots (for the table). The result is a pixel-perfect replay of what your portfolio would have done. The annualized return is money-weighted (XIRR), so each contribution counts only for the time it was invested.
 
+### FIRE plans
+
+Everything runs in today's euros: the ETF's EUR returns are deflated by euro-area inflation (HICP, from FRED). 2,000 bootstrapped lifetimes cover both the saving and the retirement years. Your **FIRE number** is what you need on the day you retire for your monthly spending to last until your end age in 95% of them (adjustable to 90% or 99%), and the **monthly saving** is what makes the whole plan succeed just as often — so bad markets before retirement count too.
+
 ### Inflation adjustment
 
 Toggling **Today's €** applies the Fisher equation to annualized return and deflates all future values and inflates all past values to present purchasing power:
@@ -138,6 +143,7 @@ Production runs on **Google Cloud Run** with CI/CD via **Cloud Build** (auto-dep
 | `POST` | `/api/v1/simulate/years` | Project by number of years |
 | `POST` | `/api/v1/simulate/target` | Project to a target date |
 | `POST` | `/api/v1/simulate/historical` | Replay real historical returns |
+| `POST` | `/api/v1/simulate/fire` | FIRE number and required monthly saving |
 | `GET` | `/metrics` | Prometheus metrics |
 | `GET` | `/swagger/index.html` | Interactive API docs |
 

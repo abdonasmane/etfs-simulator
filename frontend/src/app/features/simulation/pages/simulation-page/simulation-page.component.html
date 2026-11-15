@@ -24,6 +24,17 @@
         <div class="error fade-in">
           <p>{{ error() }}</p>
         </div>
+      } @else if (fireResult()) {
+        <div class="results-wrapper" [class.updating]="loading()" [@resultChange]="resultKey()">
+          @if (loading()) {
+            <div class="update-overlay">
+              <div class="update-spinner"></div>
+            </div>
+          }
+          <div class="results-content">
+            <app-fire-results [result]="fireResult()!" />
+          </div>
+        </div>
       } @else if (summary()) {
         <div class="results-wrapper" [class.updating]="loading()" [@resultChange]="resultKey()">
           @if (loading()) {
@@ -53,7 +64,8 @@
           <h3>Ready to simulate</h3>
           <p>
             Enter your investment details and click <strong>Calculate</strong> to see your projected
-            growth, or switch to <strong>What If?</strong> to replay real historical returns.
+            growth, switch to <strong>What If?</strong> to replay real historical returns, or try
+            <strong>FIRE</strong> to plan when you can stop working.
           </p>
         </div>
       }
