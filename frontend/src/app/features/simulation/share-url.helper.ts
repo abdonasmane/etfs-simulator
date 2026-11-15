@@ -37,7 +37,7 @@ export function encodeSimulationParams(
   p.set('monthly', String(data.monthlyContribution));
 
   if (data.contributionGrowthRate > 0) {
-    p.set('growth', stripTrailingZeros(data.contributionGrowthRate));
+    p.set('growth', String(data.contributionGrowthRate));
   }
   if (data.contributionGrowthAmount > 0) {
     p.set('growthAmount', String(data.contributionGrowthAmount));
@@ -62,7 +62,7 @@ export function encodeSimulationParams(
   } else if (data.indexSymbol) {
     p.set('etf', data.indexSymbol);
   } else if (data.annualReturnRate !== undefined) {
-    p.set('rate', stripTrailingZeros(data.annualReturnRate));
+    p.set('rate', String(data.annualReturnRate));
   }
 
   if (opts.showRealValues) p.set('real', '1');
@@ -98,7 +98,7 @@ export function decodeSimulationParams(params: URLSearchParams): SimulationFormD
 
   if (mode === 'years') {
     const y = parseNumber(params.get('years'));
-    if (y === null || y < 1 || y > 49) return null;
+    if (y === null || y < 1 || y > 50) return null;
     data.years = y;
   } else if (mode === 'target') {
     const ty = parseNumber(params.get('targetYear'));
@@ -179,9 +179,4 @@ function parsePortfolio(raw: string): AllocationOutput[] | null {
   const total = out.reduce((sum, a) => sum + a.weight, 0);
   if (Math.abs(total - 100) > 0.5) return null;
   return out;
-}
-
-/** "3" instead of "3.0", "2.5" stays "2.5" — keeps URLs tidy. */
-function stripTrailingZeros(n: number): string {
-  return Number.isInteger(n) ? String(n) : String(n);
 }

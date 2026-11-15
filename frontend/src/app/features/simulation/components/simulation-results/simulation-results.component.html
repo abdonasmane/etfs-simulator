@@ -492,10 +492,7 @@
                 <td class="align-right">
                   {{ projection.totalContributed | currency: 'EUR' : 'symbol' : '1.0-0' }}
                 </td>
-                <td
-                  class="align-right value-cell"
-                  [class.value-cell--drop]="isProjectionDrop(i)"
-                >
+                <td class="align-right value-cell" [class.value-cell--drop]="isProjectionDrop(i)">
                   @if (isProjectionDrop(i)) {
                     <span class="drop-arrow" aria-label="dropped">▼</span>
                   }

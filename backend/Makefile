@@ -1,5 +1,10 @@
 .PHONY: fmt lint test run build clean swagger setup
 
+GOBIN := $(or $(shell go env GOBIN),$(shell go env GOPATH)/bin)
+SWAG := $(shell command -v swag 2>/dev/null || echo $(GOBIN)/swag)
+GOIMPORTS := $(shell command -v goimports 2>/dev/null || echo $(GOBIN)/goimports)
+GOLANGCI_LINT := $(shell command -v golangci-lint 2>/dev/null || echo $(GOBIN)/golangci-lint)
+
 # First-time setup - install required CLI tools
 setup:
 	@echo "Installing CLI tools..."
@@ -10,7 +15,7 @@ setup:
 
 # Documentation (generated automatically)
 swagger:
-	@swag init -g cmd/api/main.go -o docs --parseDependency --parseInternal 2>/dev/null
+	@$(SWAG) init --quiet -g cmd/api/main.go -o docs --parseDependency --parseInternal
 
 # Development - auto-generates swagger before running
 run: swagger
@@ -23,10 +28,10 @@ build: swagger
 # Code quality
 fmt:
 	@gofmt -w .
-	@goimports -w .
+	@$(GOIMPORTS) -w .
 
 lint:
-	@golangci-lint run
+	@$(GOLANGCI_LINT) run
 
 # Testing
 test:

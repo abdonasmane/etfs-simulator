@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"sort"
 	"time"
+	_ "time/tzdata" // The alpine runtime image ships no zoneinfo for exchange time zones
 
 	"github.com/abdonasmane/etfs-simulator/backend/sdk/errors"
 )
@@ -33,9 +34,11 @@ type YahooResponse struct {
 	Chart struct {
 		Result []struct {
 			Meta struct {
-				Symbol             string  `json:"symbol"`
-				Currency           string  `json:"currency"`
-				RegularMarketPrice float64 `json:"regularMarketPrice"`
+				Symbol               string  `json:"symbol"`
+				Currency             string  `json:"currency"`
+				RegularMarketPrice   float64 `json:"regularMarketPrice"`
+				ExchangeTimezoneName string  `json:"exchangeTimezoneName"`
+				GMTOffset            int     `json:"gmtoffset"`
 			} `json:"meta"`
 			Timestamp  []int64 `json:"timestamp"`
 			Indicators struct {
@@ -224,6 +227,10 @@ func (c *YahooClient) fetchFromURL(symbol, interval, url string) (*HistoricalDat
 		adjClose = result.Indicators.AdjClose[0].AdjClose
 	}
 
+	// Monthly bars are stamped at exchange-local midnight, which is still the
+	// previous day in UTC for European exchanges, so dates are read locally.
+	location := exchangeLocation(result.Meta.ExchangeTimezoneName, result.Meta.GMTOffset)
+
 	for i, ts := range result.Timestamp {
 		// Skip data points with missing values
 		if i >= len(quotes[0].Close) || quotes[0].Close[i] == 0 {
@@ -231,7 +238,7 @@ func (c *YahooClient) fetchFromURL(symbol, interval, url string) (*HistoricalDat
 		}
 
 		point := PricePoint{
-			Date:   time.Unix(ts, 0).UTC(),
+			Date:   time.Unix(ts, 0).In(location),
 			Open:   safeFloat(quotes[0].Open, i),
 			High:   safeFloat(quotes[0].High, i),
 			Low:    safeFloat(quotes[0].Low, i),
@@ -310,9 +317,9 @@ func (c *YahooClient) CalculateStats(data *HistoricalData, rollingYears int) (*I
 	stats := &IndexStats{
 		Symbol:             data.Symbol,
 		TotalYears:         totalYears,
-		AnnualizedReturn:   percentile(sorted, 50), // Median
-		Percentile5Return:  percentile(sorted, 5),
-		Percentile95Return: percentile(sorted, 95),
+		AnnualizedReturn:   Percentile(sorted, 50), // Median
+		Percentile5Return:  Percentile(sorted, 5),
+		Percentile95Return: Percentile(sorted, 95),
 		StandardDeviation:  standardDeviation(rollingReturns),
 		RollingReturns:     rollingReturns,
 		DataStartDate:      first,
@@ -323,8 +330,8 @@ func (c *YahooClient) CalculateStats(data *HistoricalData, rollingYears int) (*I
 	return stats, nil
 }
 
-// percentile calculates the p-th percentile of a sorted slice.
-func percentile(sorted []float64, p float64) float64 {
+// Percentile calculates the p-th percentile of a sorted slice.
+func Percentile(sorted []float64, p float64) float64 {
 	if len(sorted) == 0 {
 		return 0
 	}
@@ -364,6 +371,17 @@ func standardDeviation(values []float64) float64 {
 	variance /= float64(len(values))
 
 	return math.Sqrt(variance)
+}
+
+// exchangeLocation resolves the exchange's time zone, falling back to its
+// current UTC offset when the zone name is unknown.
+func exchangeLocation(name string, gmtOffset int) *time.Location {
+	if name != "" {
+		if location, err := time.LoadLocation(name); !errors.Check(err) {
+			return location
+		}
+	}
+	return time.FixedZone(name, gmtOffset)
 }
 
 // safeFloat safely accesses a float slice.

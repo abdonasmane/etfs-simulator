@@ -195,6 +195,7 @@
         @if (isCustomPortfolio) {
           <app-portfolio-allocator
             class="fade-in"
+            [initialAllocations]="portfolioAllocations"
             (allocationsChange)="onPortfolioChange($event)"
           />
         }
@@ -219,6 +220,7 @@
         @if (isCustomPortfolio) {
           <app-portfolio-allocator
             class="fade-in"
+            [initialAllocations]="portfolioAllocations"
             (allocationsChange)="onPortfolioChange($event)"
           />
         }
@@ -281,10 +283,10 @@
             </span>
             <span class="slider-value">{{ form.value.years }} years</span>
           </label>
-          <input id="years" type="range" formControlName="years" min="1" max="49" class="slider" />
+          <input id="years" type="range" formControlName="years" min="1" max="50" class="slider" />
           <div class="slider-labels">
             <span>1 year</span>
-            <span>49 years</span>
+            <span>50 years</span>
           </div>
         </div>
       }

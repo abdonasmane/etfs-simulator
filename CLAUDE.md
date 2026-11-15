@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ETFs Investment Simulator — a web app that projects long-term investment growth using **real historical market data** from Yahoo Finance. Two services:
 
-- **`backend/`** — Go 1.25 REST API on `:8080`. Fetches historical ETF prices on startup, computes 20-year (or 10-year fallback) rolling-return percentiles (5/50/95), and runs month-by-month compound-growth simulations.
+- **`backend/`** — Go 1.25 REST API on `:8080`. Fetches historical ETF prices on startup, converts them to EUR, computes 20-year (or 10-year fallback) rolling-return percentiles (5/50/95), and runs month-by-month compound-growth simulations whose ranges bootstrap real monthly returns.
 - **`frontend/`** — Angular 21 standalone-component SPA on `:4200` (nginx on `:80` in prod). Charts via `chart.js`. No state management library — services + RxJS.
 
 Production runs on **Cloud Run** (project `downloadclip-prod`, region `us-west1`); CI/CD is **Cloud Build** triggered on push to `main`. See `INFRA.md`.
@@ -68,7 +68,7 @@ internal/
                  - simulate_historical.go /historical endpoint ("what if" using real past prices)
                  - indexes.go             /api/v1/indexes (cached metadata)
                  - health.go, handler.go  router + CORS + JSON helpers
-  marketdata/  Yahoo Finance client + IndexService (in-memory cache, 24h TTL)
+  marketdata/  Yahoo Finance + FRED clients, USD→EUR conversion (fx.go), IndexService (in-memory cache, 24h TTL)
   metrics/     Prometheus middleware (http_requests_total, _duration_seconds, _in_flight)
 sdk/
   errors/      Custom error helpers — see "Coding style" below
@@ -77,14 +77,15 @@ docs/          Auto-generated Swagger (do not edit; `make swagger` regenerates)
 ```
 
 **Critical flow — historical data lifecycle:**
-1. On startup, `marketdata.IndexService.Initialize()` loops over `DefaultSupportedIndexes` (defined in `indexservice.go`) and fetches 1mo/max history for each from Yahoo Finance.
-2. For each symbol it computes 20-year rolling annualized returns, falling back to 10-year if there isn't enough history. The 5th, 50th, and 95th percentiles become `PessimisticReturn`, `MedianReturn`, `OptimisticReturn`.
-3. Failures are logged and skipped — the service still starts even if some ETFs fail to fetch (only fully fails if **none** load).
-4. `RefreshIfNeeded()` is invoked from the `/api/v1/indexes` handler and re-fetches asynchronously when `cacheTTL` (24h) elapses.
+1. On startup, `marketdata.IndexService.Initialize()` loads daily USD-per-EUR rates (FRED `DEXUSEU` since Jan 1999, Yahoo `EURUSD=X` for the days FRED hasn't published yet), then loops over `DefaultSupportedIndexes` (defined in `indexservice.go`) and fetches 1mo/max history for each from Yahoo Finance.
+2. Every price series is converted to EUR before anything else, so all statistics include exchange-rate moves and USD-priced ETFs start no earlier than Jan 1999. Yahoo stamps monthly bars on the 1st (in the exchange's time zone) but they carry the month's last close — `valuationDate` in `fx.go` handles this; read it before touching conversion or month grouping.
+3. For each symbol it computes 20-year rolling annualized returns, falling back to 10-year if there isn't enough history. The 5th, 50th, and 95th percentiles become `PessimisticReturn`, `MedianReturn`, `OptimisticReturn` (display metadata). It also keeps the completed-month EUR returns (`MonthlyReturns`, not serialized) that range projections bootstrap from.
+4. Failures are logged and skipped — the service still starts even if some ETFs fail to fetch (only fully fails if **none** load).
+5. `RefreshIfNeeded()` is invoked from the `/api/v1/indexes` handler and re-fetches asynchronously when `cacheTTL` (24h) elapses.
 
-**Adding a new ETF:** append to `DefaultSupportedIndexes` in `internal/marketdata/indexservice.go` (US tickers plain, e.g. `SPY`; non-US use Yahoo exchange suffixes like `.L`, `.DE`). Mirror it in the frontend's `returnOptions` array in `simulation-form.component.ts`.
+**Adding a new ETF:** append to `DefaultSupportedIndexes` in `internal/marketdata/indexservice.go` (US tickers plain, e.g. `SPY`; non-US use Yahoo exchange suffixes like `.L`, `.DE`). Its Yahoo currency must be USD or EUR — anything else fails conversion and the ETF is skipped. Mirror it in `ETF_CATALOG` in `frontend/src/app/shared/etf-catalog.ts`, the one frontend list the return dropdowns, portfolio allocator, and results legend read.
 
-**Simulation engine — return-rate precedence (in `simulate.go`):** `Portfolio` > `IndexSymbol` > `AnnualReturnRate` (default 7.0). When an `IndexSymbol` or `Portfolio` is supplied, three simulations run (pessimistic/median/optimistic) and merge into a single response with `*Value` range pointers populated and `HasRange = true`.
+**Simulation engine — return-rate precedence (in `simulate.go`):** `Portfolio` > `IndexSymbol` > `AnnualReturnRate` (default 7.0). When an `IndexSymbol` or `Portfolio` is supplied, the range is a block bootstrap: 2,000 paths chained from random 12-month blocks of real monthly returns (fixed seed, so results are deterministic), with the 5th/50th/95th percentile per month filling the `*Value` range pointers and `HasRange = true`. Portfolios blend members' returns over the months they all share. Projections start in the current month, and each contribution is invested at the start of its month — the same convention as What If mode.
 
 ### Frontend layout
 
@@ -100,6 +101,7 @@ src/app/
       theme.service.ts     Light/dark toggle persisted to localStorage
   features/simulation/     Page + form + results + growth-chart components
   shared/components/       custom-select, portfolio-allocator, theme-toggle, tooltip
+  shared/etf-catalog.ts    The frontend's single ETF list (names, colors) — mirrors the backend list
 ```
 
 **Runtime config (important):** the frontend reads `apiUrl` from `/assets/config.json` at boot, NOT from `environment.ts`. In Docker, the nginx entrypoint runs `envsubst` on `assets/config.json.template` to inject `$API_URL` from env. Locally, `ConfigService` falls back to `http://localhost:8080` if the file is missing or contains an unsubstituted `${...}` placeholder.
@@ -121,7 +123,7 @@ src/app/
 - **Comments** explain *why* (pitfalls, hidden constraints, business rules), not *what*. Examples already in the code: the User-Agent on the Yahoo client (`// To avoid yahoo rate limiting`), the `lifecycle.ignore_changes` block in Terraform, the broad CORS comment. Don't add comments that just restate the next line.
 - **Round helpers** (`round1`, `round2`, `roundTo2Decimals`) live next to the code that needs them — keep money/percent rounding consistent at response boundaries.
 - **HTTP responses** go through `respondJSON` / `respondError` in `handler.go` — don't write to `http.ResponseWriter` directly.
-- **Tests** that hit Yahoo Finance are in `internal/marketdata/yahoo_test.go` and make real network calls; treat them as integration tests.
+- **Tests** that hit Yahoo Finance or FRED are in `internal/marketdata/yahoo_test.go`, `yahoo_extended_test.go`, and `fred_test.go` and make real network calls; treat them as integration tests. Everything else (`fx_test.go`, `internal/handler/*_test.go`) is offline unit tests on synthetic data.
 
 ### TypeScript / Angular
 

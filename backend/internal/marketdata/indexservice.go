@@ -4,6 +4,7 @@ package marketdata
 import (
 	"log/slog"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/abdonasmane/etfs-simulator/backend/sdk/errors"
@@ -24,14 +25,25 @@ type IndexInfo struct {
 	// machine-readable form so the historical-simulation handler and the
 	// frontend year picker can validate user-supplied start dates without
 	// re-parsing the formatted DataStartDate string.
-	DataStartYear     int `json:"dataStartYear"`
-	DataStartMonth    int `json:"dataStartMonth"`
+	DataStartYear      int `json:"dataStartYear"`
+	DataStartMonth     int `json:"dataStartMonth"`
 	RollingPeriodYears int `json:"rollingPeriodYears"` // 20, 10, or 5 — the window actually used
 	// LimitedHistory is true when we had to fall back below the standard 10y
 	// rolling window (i.e., the symbol launched recently). Statistical
 	// projections for these are weaker — the frontend can de-emphasize them
 	// or tag them as "best for What If" to set expectations.
 	LimitedHistory bool `json:"limitedHistory"`
+	// MonthlyReturns is the completed-month EUR return history that range
+	// projections bootstrap from. Kept server-side: it is large and the
+	// frontend only needs the summary statistics above.
+	MonthlyReturns []MonthlyReturn `json:"-"`
+}
+
+// MonthlyReturn is one calendar month's total return, in EUR.
+type MonthlyReturn struct {
+	Year   int
+	Month  int
+	Return float64 // 0.02 means +2%
 }
 
 // SupportedIndex defines a supported index with its ETF symbol.
@@ -63,18 +75,22 @@ var DefaultSupportedIndexes = []SupportedIndex{
 // IndexService provides cached access to index statistics.
 type IndexService struct {
 	client     *YahooClient
+	fredClient *FREDClient
 	cache      map[string]*IndexInfo
+	fx         *fxRates // guarded by cacheMutex
 	cacheMutex sync.RWMutex
-	lastUpdate time.Time
+	lastUpdate time.Time // guarded by cacheMutex
 	cacheTTL   time.Duration
+	refreshing atomic.Bool
 }
 
 // NewIndexService creates a new index service.
 func NewIndexService() *IndexService {
 	return &IndexService{
-		client:   NewYahooClient(),
-		cache:    make(map[string]*IndexInfo),
-		cacheTTL: 24 * time.Hour, // Refresh daily
+		client:     NewYahooClient(),
+		fredClient: NewFREDClient(),
+		cache:      make(map[string]*IndexInfo),
+		cacheTTL:   24 * time.Hour, // Refresh daily
 	}
 }
 
@@ -83,8 +99,28 @@ func NewIndexService() *IndexService {
 func (s *IndexService) Initialize() error {
 	slog.Info("initializing index service, fetching historical data...")
 
+	now := time.Now()
+	if fx, err := loadFXRates(s.fredClient, s.client, now); errors.Check(err) {
+		// A previous refresh's rates are kept; without any, USD-priced
+		// indexes fail to load below
+		slog.Error("failed to fetch exchange rates", slog.String("error", err.Error()))
+	} else {
+		s.cacheMutex.Lock()
+		s.fx = fx
+		s.cacheMutex.Unlock()
+
+		slog.Info("loaded exchange rates",
+			slog.String("from", fx.dates[0]),
+			slog.String("to", fx.dates[len(fx.dates)-1]),
+		)
+	}
+
+	s.cacheMutex.RLock()
+	fx := s.fx
+	s.cacheMutex.RUnlock()
+
 	for _, idx := range DefaultSupportedIndexes {
-		info, err := s.fetchAndCalculate(idx)
+		info, err := s.fetchAndCalculate(idx, fx, now)
 		if errors.Check(err) {
 			slog.Error("failed to fetch index data",
 				slog.String("symbol", idx.Symbol),
@@ -108,13 +144,16 @@ func (s *IndexService) Initialize() error {
 		)
 	}
 
+	s.cacheMutex.Lock()
 	s.lastUpdate = time.Now()
+	loaded := len(s.cache)
+	s.cacheMutex.Unlock()
 
-	if len(s.cache) == 0 {
+	if loaded == 0 {
 		return errors.Errorf("failed to load any index data")
 	}
 
-	slog.Info("index service initialized", slog.Int("indexesLoaded", len(s.cache)))
+	slog.Info("index service initialized", slog.Int("indexesLoaded", loaded))
 	return nil
 }
 
@@ -130,13 +169,20 @@ func (s *IndexService) Initialize() error {
 // 3y is the minimum we'll trust because IGDA-class symbols (recent UCITS
 // launches) need to be usable; the percentile bands are wide and explicitly
 // flagged as LimitedHistory so the UI can warn users.
-func (s *IndexService) fetchAndCalculate(idx SupportedIndex) (*IndexInfo, error) {
+//
+// Prices are converted to EUR first, so every statistic, the data start date,
+// and the monthly return history all include exchange-rate moves.
+func (s *IndexService) fetchAndCalculate(idx SupportedIndex, fx *fxRates, now time.Time) (*IndexInfo, error) {
 	data, err := s.client.FetchHistoricalData(idx.Symbol, "1mo", "max")
 	if errors.Check(err) {
 		return nil, errors.Wrap(err, "fetching historical data")
 	}
 	if len(data.DataPoints) == 0 {
 		return nil, errors.Errorf("no data points returned for %s", idx.Symbol)
+	}
+	data, err = convertToEUR(data, fx, now)
+	if errors.Check(err) {
+		return nil, errors.Wrap(err, "converting to EUR")
 	}
 
 	first := data.DataPoints[0].Date
@@ -151,6 +197,7 @@ func (s *IndexService) fetchAndCalculate(idx SupportedIndex) (*IndexInfo, error)
 		DataStartDate:  first.Format("Jan 2006"),
 		DataStartYear:  first.Year(),
 		DataStartMonth: int(first.Month()),
+		MonthlyReturns: monthlyReturns(data, now),
 	}
 
 	for _, candidate := range []int{20, 10, 5, 3} {
@@ -194,19 +241,80 @@ func (s *IndexService) GetAllIndexes() []*IndexInfo {
 	return result
 }
 
-// FetchHistoricalPrices fetches actual monthly price data for a symbol over a specific date range.
+// FetchHistoricalPrices fetches actual daily price data for a symbol over a specific date range, in EUR.
 // This is used for "what if" simulations with real historical data instead of statistical projections.
 func (s *IndexService) FetchHistoricalPrices(symbol string, startTime, endTime time.Time) (*HistoricalData, error) {
-	return s.client.FetchHistoricalDataByPeriod(symbol, startTime, endTime)
+	data, err := s.client.FetchHistoricalDataByPeriod(symbol, startTime, endTime)
+	if errors.Check(err) {
+		return nil, err
+	}
+
+	s.cacheMutex.RLock()
+	fx := s.fx
+	s.cacheMutex.RUnlock()
+
+	return convertToEUR(data, fx, time.Now())
+}
+
+// monthlyReturns derives completed calendar-month returns from a price
+// series. Each month is valued at its last close, grouped by valuation date
+// so weekly bars land in the right month. The month in progress is dropped,
+// since its partial return would count as a full month, and so is any return
+// across a gap in the data, which would span several months.
+func monthlyReturns(data *HistoricalData, now time.Time) []MonthlyReturn {
+	type monthClose struct {
+		year, month int
+		price       float64
+	}
+
+	var closes []monthClose
+	for i, p := range data.DataPoints {
+		if p.AdjClose <= 0 {
+			continue
+		}
+		date := valuationDate(data.DataPoints, i, data.Interval, now)
+		year, month := date.Year(), int(date.Month())
+		if year == now.Year() && month == int(now.Month()) {
+			continue
+		}
+		if n := len(closes); n > 0 && closes[n-1].year == year && closes[n-1].month == month {
+			closes[n-1].price = p.AdjClose
+			continue
+		}
+		closes = append(closes, monthClose{year: year, month: month, price: p.AdjClose})
+	}
+
+	returns := make([]MonthlyReturn, 0, len(closes))
+	for i := 1; i < len(closes); i++ {
+		prev, cur := closes[i-1], closes[i]
+		if (cur.year*12+cur.month)-(prev.year*12+prev.month) != 1 {
+			continue
+		}
+		r := cur.price/prev.price - 1
+		// Filter out unrealistic returns (data errors)
+		if r <= -0.5 || r >= 1 {
+			continue
+		}
+		returns = append(returns, MonthlyReturn{Year: cur.year, Month: cur.month, Return: r})
+	}
+	return returns
 }
 
 // RefreshIfNeeded refreshes the cache if TTL has expired.
 func (s *IndexService) RefreshIfNeeded() {
-	if time.Since(s.lastUpdate) < s.cacheTTL {
+	s.cacheMutex.RLock()
+	stale := time.Since(s.lastUpdate) >= s.cacheTTL
+	s.cacheMutex.RUnlock()
+
+	// lastUpdate only moves once a refresh finishes, so without this guard
+	// every request in the meantime would start another full refetch
+	if !stale || !s.refreshing.CompareAndSwap(false, true) {
 		return
 	}
 
 	go func() {
+		defer s.refreshing.Store(false)
+
 		slog.Info("refreshing index cache...")
 		if err := s.Initialize(); errors.Check(err) {
 			slog.Error("failed to refresh index cache", slog.String("error", err.Error()))

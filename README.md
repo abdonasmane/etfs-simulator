@@ -10,7 +10,7 @@ Investment growth calculator using real historical data from Yahoo Finance. Supp
 
 Three simulation modes:
 
-- **By Duration** — project growth over N years with pessimistic/median/optimistic ranges based on 20-year rolling returns
+- **By Duration** — project growth over N years with pessimistic/median/optimistic ranges bootstrapped from real monthly returns
 - **By Target Date** — simulate until a specific date
 - **What If (Historical)** — replay a strategy on real daily prices from a chosen start date
 
@@ -78,18 +78,20 @@ npm start    # start dev server on :4200
 
 ### Statistical projections (By Duration / By Target Date)
 
-On startup the backend fetches full price history for every ETF and computes rolling annualized returns (20-year window, 10-year fallback). The **5th / 50th / 95th percentiles** become the pessimistic, median, and optimistic return rates fed into the month-by-month simulation engine.
+On startup the backend fetches full price history for every ETF and converts it to euros with daily USD/EUR rates (FRED since 1999, Yahoo for the latest days), so every figure includes exchange-rate moves.
+
+The range comes from a **block bootstrap**: 2,000 paths are built by chaining random 12-month blocks of the ETF's real monthly returns, and the **5th / 50th / 95th percentile** across paths each month become the pessimistic, median, and optimistic values. A fixed seed keeps results deterministic. The rolling-return statistics in `/api/v1/indexes` (20-year window, 10-year fallback) are shown as hints.
 
 ```
-For each month:
-  balance  *= (1 + monthlyReturnRate)
-  balance  += currentContribution
+For each month (starting with the current one), on every path:
+  balance  += currentContribution          (invested at the start of the month)
+  balance  *= (1 + returnFromHistory)
   contribution grows by rate or fixed amount at year boundaries
 ```
 
 ### Historical replay (What If)
 
-The backend fetches daily prices, walks every trading day, applies your contribution on the first trading day of each month, and emits both a `DailyPoint[]` array (for the chart) and monthly snapshots (for the table). The result is a pixel-perfect replay of what your portfolio would have done.
+The backend fetches daily prices, walks every trading day, applies your contribution on the first trading day of each month, and emits both a `DailyPoint[]` array (for the chart) and monthly snapshots (for the table). The result is a pixel-perfect replay of what your portfolio would have done. The annualized return is money-weighted (XIRR), so each contribution counts only for the time it was invested.
 
 ### Inflation adjustment
 
@@ -231,6 +233,6 @@ curl -X POST http://localhost:8080/api/v1/simulate/historical \
 
 ## Adding a new ETF
 
-1. Append to `DefaultSupportedIndexes` in `backend/internal/marketdata/indexservice.go`
-2. Mirror it in `returnOptions` in `frontend/src/app/features/simulation/components/simulation-form/simulation-form.component.ts`
+1. Append to `DefaultSupportedIndexes` in `backend/internal/marketdata/indexservice.go` (its Yahoo currency must be USD or EUR)
+2. Mirror it in `ETF_CATALOG` in `frontend/src/app/shared/etf-catalog.ts`
 3. Deploy — the backend fetches history automatically on startup

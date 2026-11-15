@@ -18,6 +18,7 @@ import {
 } from '../../../../shared/components/portfolio-allocator/portfolio-allocator.component';
 import { ApiService } from '../../../../core/services';
 import { IndexInfo } from '../../../../core/models';
+import { ETF_CATALOG } from '../../../../shared/etf-catalog';
 
 /**
  * Form data emitted when user submits a simulation request.
@@ -105,22 +106,19 @@ export class SimulationFormComponent implements OnInit {
     { label: 'Custom +€/year (fixed amount)...', value: -2 },
   ];
 
-  /** Options for expected annual return based on historical index performance */
+  /**
+   * Options for expected annual return based on historical index performance.
+   * ETF values are 1-based catalog positions (1 = S&P 500, the default); hints
+   * come from live index metadata in `displayReturnOptions`.
+   */
   returnOptions: IndexOption[] = [
-    // US-listed
-    { label: 'S&P 500 (SPY)', value: 1, hint: '~8.7% median (20yr rolling)', symbol: 'SPY' },
-    { label: 'NASDAQ 100 (QQQ)', value: 2, hint: '~13.6% median (20yr rolling)', symbol: 'QQQ' },
-    { label: 'MSCI EAFE (EFA)', value: 3, hint: '~5.7% median (20yr rolling)', symbol: 'EFA' },
-    { label: 'US Total Market (VTI)', value: 4, symbol: 'VTI' },
-    { label: 'Emerging Markets (IEMG)', value: 5, symbol: 'IEMG' },
-    { label: 'Gold (GLD)', value: 6, symbol: 'GLD' },
-    { label: 'US Bonds 20yr+ (TLT)', value: 7, symbol: 'TLT' },
-    // Europe-listed UCITS
-    { label: 'S&P 500 UCITS (CSPX.L)', value: 8, symbol: 'CSPX.L' },
-    { label: 'FTSE All-World UCITS (VWCE.DE)', value: 9, symbol: 'VWCE.DE' },
-    // Shariah
-    { label: 'MSCI USA Islamic (ISDU.L)', value: 10, symbol: 'ISDU.L' },
-    { label: 'Global Developed Islamic (IGDA.L)', value: 11, symbol: 'IGDA.L' },
+    ...ETF_CATALOG.map(
+      (etf, i): IndexOption => ({
+        label: `${etf.name} (${etf.symbol})`,
+        value: i + 1,
+        symbol: etf.symbol,
+      })
+    ),
     // Other
     { label: 'Custom Portfolio', value: -2, hint: 'Mix multiple ETFs' },
     { label: 'Custom rate...', value: -1 },
@@ -190,7 +188,7 @@ export class SimulationFormComponent implements OnInit {
         600,
         [Validators.required, Validators.min(0), Validators.max(10000)],
       ],
-      years: [10, [Validators.required, Validators.min(1), Validators.max(49)]],
+      years: [10, [Validators.required, Validators.min(1), Validators.max(50)]],
       targetYearsFromNow: [10, [Validators.required, Validators.min(1), Validators.max(49)]],
       targetMonth: [12, [Validators.required, Validators.min(1), Validators.max(12)]],
     });
@@ -346,8 +344,7 @@ export class SimulationFormComponent implements OnInit {
    *
    * Derives from `displayReturnOptions` (not the raw `returnOptions`) so the
    * dynamically-injected hints — `~8.7% median (20yr rolling)` etc. computed
-   * from cached `IndexInfo` — show consistently for every ETF, not just the
-   * three that happen to have hardcoded hint strings.
+   * from cached `IndexInfo` — show here too.
    */
   get compareReturnOptions(): IndexOption[] {
     return this.displayReturnOptions.filter(

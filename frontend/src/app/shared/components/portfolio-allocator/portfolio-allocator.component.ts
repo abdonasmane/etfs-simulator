@@ -1,16 +1,7 @@
 import { Component, EventEmitter, Output, Input, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-
-/**
- * ETF definition for portfolio allocation.
- */
-export interface PortfolioETF {
-  symbol: string;
-  name: string;
-  hint: string;
-  color: string;
-}
+import { ETF_CATALOG } from '../../etf-catalog';
 
 /**
  * Allocation output for an ETF.
@@ -20,19 +11,22 @@ export interface AllocationOutput {
   weight: number;
 }
 
-/**
- * Available ETFs for portfolio allocation.
- */
-export const AVAILABLE_ETFS: PortfolioETF[] = [
-  { symbol: 'SPY', name: 'S&P 500', hint: '~8.7% median', color: '#4361ee' },
-  { symbol: 'QQQ', name: 'NASDAQ 100', hint: '~13.6% median', color: '#7c3aed' },
-  { symbol: 'EFA', name: 'MSCI EAFE', hint: '~5.7% median', color: '#0891b2' },
-  { symbol: 'VTI', name: 'US Total Market', hint: 'Vanguard', color: '#059669' },
-  { symbol: 'IEMG', name: 'Emerging Markets', hint: 'iShares', color: '#dc2626' },
-  { symbol: 'VWCE.DE', name: 'FTSE All-World', hint: 'UCITS', color: '#6366f1' },
-  { symbol: 'ISDU.L', name: 'MSCI USA Islamic', hint: 'Shariah', color: '#0d9488' },
-  { symbol: 'IGDA.L', name: 'Global Dev. Islamic', hint: 'Shariah', color: '#b45309' },
-];
+type Preset = 'balanced' | 'aggressive' | 'conservative';
+
+/** Preset weights by symbol; unlisted ETFs get 0%. */
+const PRESET_WEIGHTS: Record<Preset, Record<string, number>> = {
+  balanced: { SPY: 40, QQQ: 20, EFA: 15, VTI: 15, IEMG: 10 },
+  aggressive: { SPY: 25, QQQ: 40, EFA: 5, VTI: 10, IEMG: 20 },
+  conservative: { SPY: 50, QQQ: 10, EFA: 20, VTI: 15, IEMG: 5 },
+};
+
+/** Allocation the allocator starts with. */
+const DEFAULT_WEIGHTS: Record<string, number> = { SPY: 50, QQQ: 30, EFA: 20 };
+
+/** Expand symbol weights into one slider value per catalog ETF, in catalog order. */
+function sliderValues(weights: Record<string, number>): number[] {
+  return ETF_CATALOG.map(etf => weights[etf.symbol] ?? 0);
+}
 
 /**
  * Portfolio allocator component with interactive sliders.
@@ -56,7 +50,7 @@ export const AVAILABLE_ETFS: PortfolioETF[] = [
           <div class="allocation-row">
             <div class="etf-info">
               <span class="etf-color" [style.background]="etf.color"></span>
-              <span class="etf-name">{{ etf.name }}</span>
+              <span class="etf-name">{{ etf.shortName }}</span>
               <span class="etf-hint">{{ etf.hint }}</span>
             </div>
             <div class="allocation-control">
@@ -94,7 +88,7 @@ export const AVAILABLE_ETFS: PortfolioETF[] = [
               class="bar-segment"
               [style.width.%]="allocations[i]"
               [style.background]="etf.color"
-              [title]="etf.name + ': ' + allocations[i] + '%'"
+              [title]="etf.shortName + ': ' + allocations[i] + '%'"
             ></div>
           }
         }
@@ -334,15 +328,22 @@ export const AVAILABLE_ETFS: PortfolioETF[] = [
   ],
 })
 export class PortfolioAllocatorComponent implements OnInit {
-  @Input() initialAllocations: number[] = [50, 30, 20, 0, 0, 0, 0, 0];
+  /**
+   * Weights to start from (e.g., decoded from a shared link). The parent
+   * already holds these, so they are not re-emitted; only the defaults are.
+   */
+  @Input() initialAllocations: AllocationOutput[] = [];
   @Output() allocationsChange = new EventEmitter<AllocationOutput[]>();
 
-  readonly etfs = AVAILABLE_ETFS;
-  allocations: number[] = [50, 30, 20, 0, 0, 0, 0, 0];
+  readonly etfs = ETF_CATALOG;
+  allocations: number[] = sliderValues(DEFAULT_WEIGHTS);
 
   ngOnInit(): void {
-    if (this.initialAllocations?.length === this.etfs.length) {
-      this.allocations = [...this.initialAllocations];
+    if (this.initialAllocations.length > 0) {
+      this.allocations = sliderValues(
+        Object.fromEntries(this.initialAllocations.map(a => [a.symbol, a.weight]))
+      );
+      return;
     }
     this.emitAllocations();
   }
@@ -364,19 +365,8 @@ export class PortfolioAllocatorComponent implements OnInit {
     this.emitAllocations();
   }
 
-  applyPreset(preset: 'balanced' | 'aggressive' | 'conservative'): void {
-    // Allocations match AVAILABLE_ETFS order: SPY, QQQ, EFA, VTI, IEMG, VWCE.DE, ISDU.L, IGDA.L
-    switch (preset) {
-      case 'balanced':
-        this.allocations = [40, 20, 15, 15, 10, 0, 0, 0];
-        break;
-      case 'aggressive':
-        this.allocations = [25, 40, 5, 10, 20, 0, 0, 0];
-        break;
-      case 'conservative':
-        this.allocations = [50, 10, 20, 15, 5, 0, 0, 0];
-        break;
-    }
+  applyPreset(preset: Preset): void {
+    this.allocations = sliderValues(PRESET_WEIGHTS[preset]);
     this.emitAllocations();
   }
 

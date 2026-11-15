@@ -4,9 +4,12 @@ import (
 	"encoding/json"
 	"log/slog"
 	"math"
+	"math/rand/v2"
 	"net/http"
+	"sort"
 	"time"
 
+	"github.com/abdonasmane/etfs-simulator/backend/internal/marketdata"
 	"github.com/abdonasmane/etfs-simulator/backend/sdk/errors"
 )
 
@@ -195,47 +198,17 @@ func (h *Handler) handleSimulateByYears(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	// Determine return rates: Portfolio > IndexSymbol > AnnualReturnRate
-	var indexInfo *indexReturnRates
-	var portfolioBreakdown []PortfolioBreakdown
-	var blendedMedian *float64
-
-	if len(req.Portfolio) > 0 {
-		// Portfolio takes precedence
-		result, err := h.calculatePortfolioRates(req.Portfolio)
-		if err != nil {
-			respondError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		indexInfo = &result.rates
-		portfolioBreakdown = result.breakdown
-		median := round1(result.rates.median)
-		blendedMedian = &median
-	} else if req.IndexSymbol != nil && *req.IndexSymbol != "" {
-		// Single index
-		info, ok := h.indexService.GetIndex(*req.IndexSymbol)
-		if !ok {
-			respondError(w, http.StatusBadRequest, "unknown index symbol: "+*req.IndexSymbol)
-			return
-		}
-		if info.RollingPeriodYears == 0 {
-			respondError(w, http.StatusBadRequest,
-				*req.IndexSymbol+" has too little history ("+info.DataStartDate+
-					" — under 3 years) for statistical projections. "+
-					"Use What If mode to replay its actual price history.")
-			return
-		}
-		indexInfo = &indexReturnRates{
-			median:      info.MedianReturn,
-			pessimistic: info.PessimisticReturn,
-			optimistic:  info.OptimisticReturn,
-		}
+	// Determine return source: Portfolio > IndexSymbol > AnnualReturnRate
+	ranges, err := h.resolveRangeInputs(req.Portfolio, req.IndexSymbol)
+	if errors.Check(err) {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	// Apply defaults
 	var annualRate float64
-	if indexInfo != nil {
-		annualRate = indexInfo.median
+	if ranges != nil {
+		annualRate = ranges.medianReturn
 	} else {
 		annualRate = applyDefault(req.AnnualReturnRate, 7.0)
 	}
@@ -256,28 +229,24 @@ func (h *Handler) handleSimulateByYears(w http.ResponseWriter, r *http.Request) 
 	startMonth := int(now.Month())
 	totalMonths := req.Years * 12
 
-	endMonth := startMonth
-	endYear := startYear + req.Years
-
 	// Run simulation(s)
 	var projections []MonthProjection
 	var summary SimulateSummary
 
-	if indexInfo != nil {
-		// Run all three simulations for range
-		projections, summary = simulateWithRange(
+	if ranges != nil {
+		// Bootstrap the return history for the range
+		projections, summary = simulateBootstrap(
 			req.InitialInvestment,
 			req.MonthlyContribution,
 			startYear, startMonth,
 			totalMonths,
-			indexInfo,
+			ranges.monthlyReturns,
 			contributionGrowth, contributionGrowthAmount,
-			endYear, endMonth,
 		)
 		// Add portfolio info if applicable
-		if portfolioBreakdown != nil {
-			summary.Portfolio = portfolioBreakdown
-			summary.BlendedMedianReturn = blendedMedian
+		if ranges.breakdown != nil {
+			summary.Portfolio = ranges.breakdown
+			summary.BlendedMedianReturn = ranges.blendedMedian
 		}
 	} else {
 		// Single simulation
@@ -289,7 +258,7 @@ func (h *Handler) handleSimulateByYears(w http.ResponseWriter, r *http.Request) 
 			annualRate,
 			contributionGrowth, contributionGrowthAmount,
 		)
-		summary = buildSummary(projections, totalMonths, endYear, endMonth, startYear)
+		summary = buildSummary(projections, totalMonths, startYear)
 	}
 
 	slog.Debug("simulation by years completed",
@@ -359,58 +328,25 @@ func (h *Handler) handleSimulateByTarget(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// Calculate total months
-	totalMonths := (req.TargetYear-startYear)*12 + (endMonth - startMonth)
-	if totalMonths < 1 {
-		respondError(w, http.StatusBadRequest, "simulation period must be at least 1 month")
-		return
-	}
+	// Calculate total months, counting both the current and the target month:
+	// contributions start this month, as in What If mode
+	totalMonths := (req.TargetYear-startYear)*12 + (endMonth - startMonth) + 1
 	if totalMonths > 600 {
 		respondError(w, http.StatusBadRequest, "simulation period cannot exceed 50 years")
 		return
 	}
 
-	// Determine return rates: Portfolio > IndexSymbol > AnnualReturnRate
-	var indexInfo *indexReturnRates
-	var portfolioBreakdown []PortfolioBreakdown
-	var blendedMedian *float64
-
-	if len(req.Portfolio) > 0 {
-		// Portfolio takes precedence
-		result, err := h.calculatePortfolioRates(req.Portfolio)
-		if err != nil {
-			respondError(w, http.StatusBadRequest, err.Error())
-			return
-		}
-		indexInfo = &result.rates
-		portfolioBreakdown = result.breakdown
-		median := round1(result.rates.median)
-		blendedMedian = &median
-	} else if req.IndexSymbol != nil && *req.IndexSymbol != "" {
-		// Single index
-		info, ok := h.indexService.GetIndex(*req.IndexSymbol)
-		if !ok {
-			respondError(w, http.StatusBadRequest, "unknown index symbol: "+*req.IndexSymbol)
-			return
-		}
-		if info.RollingPeriodYears == 0 {
-			respondError(w, http.StatusBadRequest,
-				*req.IndexSymbol+" has too little history ("+info.DataStartDate+
-					" — under 3 years) for statistical projections. "+
-					"Use What If mode to replay its actual price history.")
-			return
-		}
-		indexInfo = &indexReturnRates{
-			median:      info.MedianReturn,
-			pessimistic: info.PessimisticReturn,
-			optimistic:  info.OptimisticReturn,
-		}
+	// Determine return source: Portfolio > IndexSymbol > AnnualReturnRate
+	ranges, err := h.resolveRangeInputs(req.Portfolio, req.IndexSymbol)
+	if errors.Check(err) {
+		respondError(w, http.StatusBadRequest, err.Error())
+		return
 	}
 
 	// Apply defaults
 	var annualRate float64
-	if indexInfo != nil {
-		annualRate = indexInfo.median
+	if ranges != nil {
+		annualRate = ranges.medianReturn
 	} else {
 		annualRate = applyDefault(req.AnnualReturnRate, 7.0)
 	}
@@ -429,21 +365,20 @@ func (h *Handler) handleSimulateByTarget(w http.ResponseWriter, r *http.Request)
 	var projections []MonthProjection
 	var summary SimulateSummary
 
-	if indexInfo != nil {
-		// Run all three simulations for range
-		projections, summary = simulateWithRange(
+	if ranges != nil {
+		// Bootstrap the return history for the range
+		projections, summary = simulateBootstrap(
 			req.InitialInvestment,
 			req.MonthlyContribution,
 			startYear, startMonth,
 			totalMonths,
-			indexInfo,
+			ranges.monthlyReturns,
 			contributionGrowth, contributionGrowthAmount,
-			req.TargetYear, endMonth,
 		)
 		// Add portfolio info if applicable
-		if portfolioBreakdown != nil {
-			summary.Portfolio = portfolioBreakdown
-			summary.BlendedMedianReturn = blendedMedian
+		if ranges.breakdown != nil {
+			summary.Portfolio = ranges.breakdown
+			summary.BlendedMedianReturn = ranges.blendedMedian
 		}
 	} else {
 		// Single simulation
@@ -455,7 +390,7 @@ func (h *Handler) handleSimulateByTarget(w http.ResponseWriter, r *http.Request)
 			annualRate,
 			contributionGrowth, contributionGrowthAmount,
 		)
-		summary = buildSummary(projections, totalMonths, req.TargetYear, endMonth, startYear)
+		summary = buildSummary(projections, totalMonths, startYear)
 	}
 
 	slog.Debug("simulation by target completed",
@@ -507,7 +442,7 @@ func resolveContributionGrowth(rate, amount *float64) (float64, float64, error) 
 	return r, a, nil
 }
 
-// simulateMonthly calculates month-by-month portfolio growth with growing contributions.
+// contributionSchedule returns the amount contributed in each month.
 //
 // Two contribution-growth modes are supported (handlers reject requests that
 // set both):
@@ -519,23 +454,17 @@ func resolveContributionGrowth(rate, amount *float64) (float64, float64, error) 
 //     12 months, then jumps by the configured amount on month 13, 25, 37, …
 //
 // Both default to 0.
-func simulateMonthly(
-	initial, monthlyBase float64,
-	startYear, startMonth, totalMonths int,
-	annualRate, contributionGrowth, contributionGrowthAmount float64,
-) []MonthProjection {
-	monthlyReturnRate := math.Pow(1+annualRate/100, 1.0/12.0) - 1
+func contributionSchedule(
+	monthlyBase float64,
+	totalMonths int,
+	contributionGrowth, contributionGrowthAmount float64,
+) []float64 {
 	monthlyContributionGrowth := math.Pow(1+contributionGrowth/100, 1.0/12.0) - 1
 
-	projections := make([]MonthProjection, 0, totalMonths)
-	balance := initial
-	totalContributed := initial
+	schedule := make([]float64, totalMonths)
 	currentContribution := monthlyBase
 
-	currentYear := startYear
-	currentMonth := startMonth
-
-	for i := 0; i < totalMonths; i++ {
+	for i := range schedule {
 		// At each year anniversary (i = 12, 24, 36, …) bump the monthly
 		// contribution by the fixed yearly amount BEFORE recording this
 		// month, so the new value applies to all 12 months of the new year.
@@ -543,34 +472,56 @@ func simulateMonthly(
 			currentContribution += contributionGrowthAmount
 		}
 
-		currentMonth++
-		if currentMonth > 12 {
-			currentMonth = 1
-			currentYear++
-		}
-
-		balance *= (1 + monthlyReturnRate)
-
-		balance += currentContribution
-		totalContributed += currentContribution
-
-		projections = append(projections, MonthProjection{
-			Year:                currentYear,
-			Month:               currentMonth,
-			MonthlyContribution: round2(currentContribution),
-			TotalContributed:    round2(totalContributed),
-			PortfolioValue:      round2(balance),
-		})
+		schedule[i] = currentContribution
 
 		// Smooth percentage compounding for next month (no-op when rate is 0).
 		currentContribution *= (1 + monthlyContributionGrowth)
+	}
+
+	return schedule
+}
+
+// monthAt returns the calendar year and month that lies i months after the start month.
+func monthAt(startYear, startMonth, i int) (int, int) {
+	offset := startMonth - 1 + i
+	return startYear + offset/12, offset%12 + 1
+}
+
+// simulateMonthly calculates month-by-month portfolio growth with growing contributions.
+//
+// The first projected month is the current one. Each contribution is invested
+// at the START of its month and grows with it — the same convention as What If
+// mode, which invests on the first trading day of each month.
+func simulateMonthly(
+	initial, monthlyBase float64,
+	startYear, startMonth, totalMonths int,
+	annualRate, contributionGrowth, contributionGrowthAmount float64,
+) []MonthProjection {
+	monthlyReturnRate := math.Pow(1+annualRate/100, 1.0/12.0) - 1
+
+	projections := make([]MonthProjection, 0, totalMonths)
+	balance := initial
+	totalContributed := initial
+
+	for i, contribution := range contributionSchedule(monthlyBase, totalMonths, contributionGrowth, contributionGrowthAmount) {
+		balance = (balance + contribution) * (1 + monthlyReturnRate)
+		totalContributed += contribution
+
+		year, month := monthAt(startYear, startMonth, i)
+		projections = append(projections, MonthProjection{
+			Year:                year,
+			Month:               month,
+			MonthlyContribution: round2(contribution),
+			TotalContributed:    round2(totalContributed),
+			PortfolioValue:      round2(balance),
+		})
 	}
 
 	return projections
 }
 
 // buildSummary creates the summary from projections.
-func buildSummary(projections []MonthProjection, totalMonths, endYear, endMonth, startYear int) SimulateSummary {
+func buildSummary(projections []MonthProjection, totalMonths, startYear int) SimulateSummary {
 	finalProjection := projections[len(projections)-1]
 	totalContributed := finalProjection.TotalContributed
 	totalGain := finalProjection.PortfolioValue - totalContributed
@@ -580,7 +531,7 @@ func buildSummary(projections []MonthProjection, totalMonths, endYear, endMonth,
 		percentageGain = round1((totalGain / totalContributed) * 100)
 	}
 
-	targetDate := time.Month(endMonth).String() + " " + time.Date(endYear, 1, 1, 0, 0, 0, 0, time.UTC).Format("2006")
+	targetDate := time.Month(finalProjection.Month).String() + " " + time.Date(finalProjection.Year, 1, 1, 0, 0, 0, 0, time.UTC).Format("2006")
 
 	// Build contribution milestones
 	milestones := buildContributionMilestones(projections, startYear)
@@ -650,20 +601,96 @@ func round1(val float64) float64 {
 	return math.Round(val*10) / 10
 }
 
-// indexReturnRates holds the three return rates for an index.
-type indexReturnRates struct {
-	median      float64
-	pessimistic float64
-	optimistic  float64
+// --- Range Projections ---
+
+// Range projections bootstrap the real monthly return history: each path
+// chains random 12-month blocks of it (keeping crashes and recoveries within a
+// year intact), and the band is the 5th/50th/95th percentile across paths per
+// month. Unlike replaying fixed historical windows, this keeps working when the
+// horizon outgrows the available history, without the band collapsing. The
+// fixed seed makes identical requests return identical results.
+const (
+	bootstrapPaths       = 2000
+	bootstrapBlockMonths = 12
+	bootstrapSeed        = 42
+
+	// minBootstrapMonths matches the 3-year minimum history the index service
+	// requires before offering statistical projections.
+	minBootstrapMonths = 36
+)
+
+// rangeInputs holds what a range projection needs: the monthly return history
+// to bootstrap from, plus the portfolio details echoed in the summary.
+type rangeInputs struct {
+	monthlyReturns []float64
+	medianReturn   float64
+	breakdown      []PortfolioBreakdown
+	blendedMedian  *float64
 }
 
-// portfolioResult holds the blended rates and breakdown for a portfolio.
+// resolveRangeInputs picks the return source by precedence: Portfolio >
+// IndexSymbol. It returns nil inputs when neither is set, meaning the caller
+// simulates a fixed annual rate instead.
+func (h *Handler) resolveRangeInputs(portfolio []PortfolioAllocation, indexSymbol *string) (*rangeInputs, error) {
+	var inputs *rangeInputs
+
+	if len(portfolio) > 0 {
+		// Portfolio takes precedence
+		result, err := h.calculatePortfolioRates(portfolio)
+		if errors.Check(err) {
+			return nil, err
+		}
+		median := round1(result.medianReturn)
+		inputs = &rangeInputs{
+			monthlyReturns: result.monthlyReturns,
+			medianReturn:   result.medianReturn,
+			breakdown:      result.breakdown,
+			blendedMedian:  &median,
+		}
+	} else if indexSymbol != nil && *indexSymbol != "" {
+		// Single index
+		info, ok := h.indexService.GetIndex(*indexSymbol)
+		if !ok {
+			return nil, errors.New("unknown index symbol: " + *indexSymbol)
+		}
+		if info.RollingPeriodYears == 0 {
+			return nil, errors.New(*indexSymbol + " has too little history (" + info.DataStartDate +
+				" — under 3 years) for statistical projections. " +
+				"Use What If mode to replay its actual price history.")
+		}
+		monthlyReturns := make([]float64, len(info.MonthlyReturns))
+		for i, r := range info.MonthlyReturns {
+			monthlyReturns[i] = r.Return
+		}
+		inputs = &rangeInputs{
+			monthlyReturns: monthlyReturns,
+			medianReturn:   info.MedianReturn,
+		}
+	} else {
+		return nil, nil
+	}
+
+	if len(inputs.monthlyReturns) < minBootstrapMonths {
+		return nil, errors.Errorf(
+			"only %d months of shared history (need %d) for statistical projections. "+
+				"Use What If mode to replay the actual price history.",
+			len(inputs.monthlyReturns), minBootstrapMonths,
+		)
+	}
+
+	return inputs, nil
+}
+
+// portfolioResult holds the blended returns and breakdown for a portfolio.
 type portfolioResult struct {
-	rates     indexReturnRates
-	breakdown []PortfolioBreakdown
+	medianReturn   float64
+	monthlyReturns []float64
+	breakdown      []PortfolioBreakdown
 }
 
 // calculatePortfolioRates calculates weighted average returns for a portfolio.
+// Monthly returns are blended only over the months every member has data for,
+// which amounts to rebalancing back to the target weights each month.
 func (h *Handler) calculatePortfolioRates(allocations []PortfolioAllocation) (*portfolioResult, error) {
 	if len(allocations) == 0 {
 		return nil, errors.New("portfolio cannot be empty")
@@ -681,8 +708,10 @@ func (h *Handler) calculatePortfolioRates(allocations []PortfolioAllocation) (*p
 		return nil, errors.New("portfolio weights must sum to 100")
 	}
 
-	// Calculate weighted average rates
-	var medianSum, pessSum, optSum float64
+	// Calculate weighted average returns, keyed by month for alignment
+	var medianSum float64
+	blended := make(map[int]float64)
+	members := make(map[int]int)
 	breakdown := make([]PortfolioBreakdown, 0, len(allocations))
 
 	for _, a := range allocations {
@@ -693,8 +722,11 @@ func (h *Handler) calculatePortfolioRates(allocations []PortfolioAllocation) (*p
 
 		weight := a.Weight / 100.0 // Convert to decimal
 		medianSum += info.MedianReturn * weight
-		pessSum += info.PessimisticReturn * weight
-		optSum += info.OptimisticReturn * weight
+		for _, r := range info.MonthlyReturns {
+			key := r.Year*12 + r.Month - 1
+			blended[key] += r.Return * weight
+			members[key]++
+		}
 
 		breakdown = append(breakdown, PortfolioBreakdown{
 			Symbol:       a.Symbol,
@@ -704,55 +736,86 @@ func (h *Handler) calculatePortfolioRates(allocations []PortfolioAllocation) (*p
 		})
 	}
 
+	months := make([]int, 0, len(blended))
+	for key := range blended {
+		if members[key] == len(allocations) {
+			months = append(months, key)
+		}
+	}
+	sort.Ints(months)
+
+	monthlyReturns := make([]float64, len(months))
+	for i, key := range months {
+		monthlyReturns[i] = blended[key]
+	}
+
 	return &portfolioResult{
-		rates: indexReturnRates{
-			median:      medianSum,
-			pessimistic: pessSum,
-			optimistic:  optSum,
-		},
-		breakdown: breakdown,
+		medianReturn:   medianSum,
+		monthlyReturns: monthlyReturns,
+		breakdown:      breakdown,
 	}, nil
 }
 
-// simulateWithRange runs three simulations (pessimistic, median, optimistic) and merges results.
-func simulateWithRange(
+// simulateBootstrap projects the 5th, 50th, and 95th percentile portfolio
+// value of every month across bootstrapped return paths, using the same
+// contribution timing as simulateMonthly.
+func simulateBootstrap(
 	initial, monthlyBase float64,
 	startYear, startMonth, totalMonths int,
-	rates *indexReturnRates,
+	monthlyReturns []float64,
 	contributionGrowth, contributionGrowthAmount float64,
-	endYear, endMonth int,
 ) ([]MonthProjection, SimulateSummary) {
-	medianProj := simulateMonthly(initial, monthlyBase, startYear, startMonth, totalMonths, rates.median, contributionGrowth, contributionGrowthAmount)
-	pessimisticProj := simulateMonthly(initial, monthlyBase, startYear, startMonth, totalMonths, rates.pessimistic, contributionGrowth, contributionGrowthAmount)
-	optimisticProj := simulateMonthly(initial, monthlyBase, startYear, startMonth, totalMonths, rates.optimistic, contributionGrowth, contributionGrowthAmount)
+	rng := rand.New(rand.NewPCG(bootstrapSeed, bootstrapSeed))
 
-	// Merge into single projection list with range values
-	projections := make([]MonthProjection, len(medianProj))
-	for i := range medianProj {
-		pessVal := pessimisticProj[i].PortfolioValue
-		optVal := optimisticProj[i].PortfolioValue
+	balances := make([]float64, bootstrapPaths)
+	for p := range balances {
+		balances[p] = initial
+	}
+	blockStarts := make([]int, bootstrapPaths)
+	sorted := make([]float64, bootstrapPaths)
 
-		projections[i] = MonthProjection{
-			Year:                medianProj[i].Year,
-			Month:               medianProj[i].Month,
-			MonthlyContribution: medianProj[i].MonthlyContribution,
-			TotalContributed:    medianProj[i].TotalContributed,
-			PortfolioValue:      medianProj[i].PortfolioValue,
+	projections := make([]MonthProjection, 0, totalMonths)
+	totalContributed := initial
+
+	for i, contribution := range contributionSchedule(monthlyBase, totalMonths, contributionGrowth, contributionGrowthAmount) {
+		offset := i % bootstrapBlockMonths
+		for p := range balances {
+			if offset == 0 {
+				blockStarts[p] = rng.IntN(len(monthlyReturns))
+			}
+			// Blocks starting near the end wrap to the start of the history,
+			// so every month is equally likely to be drawn
+			r := monthlyReturns[(blockStarts[p]+offset)%len(monthlyReturns)]
+			balances[p] = (balances[p] + contribution) * (1 + r)
+		}
+		totalContributed += contribution
+
+		copy(sorted, balances)
+		sort.Float64s(sorted)
+		pessVal := round2(marketdata.Percentile(sorted, 5))
+		optVal := round2(marketdata.Percentile(sorted, 95))
+
+		year, month := monthAt(startYear, startMonth, i)
+		projections = append(projections, MonthProjection{
+			Year:                year,
+			Month:               month,
+			MonthlyContribution: round2(contribution),
+			TotalContributed:    round2(totalContributed),
+			PortfolioValue:      round2(marketdata.Percentile(sorted, 50)),
 			PessimisticValue:    &pessVal,
 			OptimisticValue:     &optVal,
-		}
+		})
 	}
 
 	// Build summary with range
-	summary := buildSummary(projections, totalMonths, endYear, endMonth, startYear)
+	summary := buildSummary(projections, totalMonths, startYear)
 
 	// Add range values to summary
-	finalPess := pessimisticProj[len(pessimisticProj)-1]
-	finalOpt := optimisticProj[len(optimisticProj)-1]
-	totalContributed := summary.TotalContributed
+	final := projections[len(projections)-1]
+	totalContributed = summary.TotalContributed
 
-	pessGain := finalPess.PortfolioValue - totalContributed
-	optGain := finalOpt.PortfolioValue - totalContributed
+	pessGain := *final.PessimisticValue - totalContributed
+	optGain := *final.OptimisticValue - totalContributed
 
 	var pessPercent, optPercent float64
 	if totalContributed > 0 {
@@ -760,8 +823,8 @@ func simulateWithRange(
 		optPercent = round1((optGain / totalContributed) * 100)
 	}
 
-	pessValue := round2(finalPess.PortfolioValue)
-	optValue := round2(finalOpt.PortfolioValue)
+	pessValue := *final.PessimisticValue
+	optValue := *final.OptimisticValue
 	pessGainRounded := round2(pessGain)
 	optGainRounded := round2(optGain)
 

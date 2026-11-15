@@ -203,7 +203,7 @@ export interface SimulateSummary {
   /** Human-readable start date of the historical period (e.g., "January 2010") */
   historicalStartDate?: string;
 
-  /** Approximate annualized return over the historical period */
+  /** Money-weighted annualized return (XIRR) over the historical period; 0 when under a year */
   annualizedReturn?: number;
 }
 

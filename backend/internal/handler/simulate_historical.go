@@ -58,13 +58,15 @@ type DailyPoint struct {
 
 // HistoricalSimulateSummary contains the actual results of a historical simulation.
 type HistoricalSimulateSummary struct {
-	StartDate                string                  `json:"startDate" example:"January 2010"`
-	EndDate                  string                  `json:"endDate" example:"April 2026"`
-	FinalValue               float64                 `json:"finalValue" example:"147382.50"`
-	TotalContributed         float64                 `json:"totalContributed" example:"97000"`
-	TotalGain                float64                 `json:"totalGain" example:"50382.50"`
-	PercentageGain           float64                 `json:"percentageGain" example:"51.9"`
-	TotalMonths              int                     `json:"totalMonths" example:"195"`
+	StartDate        string  `json:"startDate" example:"January 2010"`
+	EndDate          string  `json:"endDate" example:"April 2026"`
+	FinalValue       float64 `json:"finalValue" example:"147382.50"`
+	TotalContributed float64 `json:"totalContributed" example:"97000"`
+	TotalGain        float64 `json:"totalGain" example:"50382.50"`
+	PercentageGain   float64 `json:"percentageGain" example:"51.9"`
+	TotalMonths      int     `json:"totalMonths" example:"195"`
+	// AnnualizedReturn is the money-weighted annual return (XIRR), in percent.
+	// 0 when the period is under a year.
 	AnnualizedReturn         float64                 `json:"annualizedReturn" example:"8.7"`
 	FinalMonthlyContribution float64                 `json:"finalMonthlyContribution" example:"500"`
 	ContributionMilestones   []ContributionMilestone `json:"contributionMilestones"`
@@ -347,11 +349,12 @@ func runHistoricalSimulation(
 	currentContribution := monthlyBase
 	projections := make([]MonthProjection, 0)
 	dailyPoints := make([]DailyPoint, 0, len(tradingDays))
+	flows := []cashFlow{{date: tradingDays[0], amount: -initial}}
 
 	var prevYear int
 	var prevMonth time.Month
 	yearAnniversaryDate := startDate.AddDate(1, 0, 0) // next stepwise bump trigger
-	monthlyProj := monthSnapshot{} // running accumulator for end-of-month emit
+	monthlyProj := monthSnapshot{}                    // running accumulator for end-of-month emit
 
 	for idx, day := range tradingDays {
 		// Stepwise yearly bump: when we cross a year anniversary, bump the
@@ -389,6 +392,7 @@ func runHistoricalSimulation(
 			}
 			balance += currentContribution
 			totalContributed += currentContribution
+			flows = append(flows, cashFlow{date: day, amount: -currentContribution})
 
 			monthlyProj = monthSnapshot{
 				year:                day.Year(),
@@ -417,8 +421,9 @@ func runHistoricalSimulation(
 
 	// Flush the final month's snapshot.
 	projections = append(projections, monthlyProj.toProjection())
+	flows = append(flows, cashFlow{date: tradingDays[len(tradingDays)-1], amount: balance})
 
-	summary := buildHistoricalSummary(projections, startDate, endDate)
+	summary := buildHistoricalSummary(projections, startDate, flows)
 	return projections, dailyPoints, summary, nil
 }
 
@@ -509,8 +514,9 @@ func findBaselineDailyPrice(prices map[string]float64, startDate time.Time) (flo
 	return 0, false
 }
 
-// buildHistoricalSummary constructs the summary from completed projections.
-func buildHistoricalSummary(projections []MonthProjection, startDate, _ time.Time) HistoricalSimulateSummary {
+// buildHistoricalSummary constructs the summary from completed projections
+// and the simulation's dated cash flows.
+func buildHistoricalSummary(projections []MonthProjection, startDate time.Time, flows []cashFlow) HistoricalSimulateSummary {
 	final := projections[len(projections)-1]
 	totalGain := final.PortfolioValue - final.TotalContributed
 
@@ -522,10 +528,14 @@ func buildHistoricalSummary(projections []MonthProjection, startDate, _ time.Tim
 	totalMonths := len(projections)
 	totalYears := float64(totalMonths) / 12.0
 
-	// Approximate annualized return: CAGR of value vs. contributed (informational only)
+	// Money-weighted, because a CAGR of final value over total contributed
+	// treats every euro as invested from day one and understates the return
+	// earned on later contributions
 	annualizedReturn := 0.0
-	if totalYears >= 1 && final.TotalContributed > 0 && final.PortfolioValue > 0 {
-		annualizedReturn = round1((math.Pow(final.PortfolioValue/final.TotalContributed, 1.0/totalYears) - 1) * 100)
+	if totalYears >= 1 && final.PortfolioValue > 0 {
+		if rate, ok := moneyWeightedReturn(flows); ok {
+			annualizedReturn = round1(rate * 100)
+		}
 	}
 
 	milestones := buildContributionMilestones(projections, startDate.Year())
@@ -542,4 +552,49 @@ func buildHistoricalSummary(projections []MonthProjection, startDate, _ time.Tim
 		FinalMonthlyContribution: final.MonthlyContribution,
 		ContributionMilestones:   milestones,
 	}
+}
+
+// cashFlow is a dated amount of money: investments are negative, and the final
+// portfolio value is positive.
+type cashFlow struct {
+	date   time.Time
+	amount float64
+}
+
+// moneyWeightedReturn solves for the annual rate at which the cash flows net to
+// zero (XIRR), returned as a fraction (0.08 means 8%). Each flow is compounded
+// forward to the last flow's date; with investments negative and only the final
+// value positive, that net value falls strictly as the rate rises, so bisection
+// converges on the single root.
+func moneyWeightedReturn(flows []cashFlow) (float64, bool) {
+	end := flows[len(flows)-1].date
+	netValueAt := func(rate float64) float64 {
+		var total float64
+		for _, f := range flows {
+			years := end.Sub(f.date).Hours() / (24 * 365.25)
+			total += f.amount * math.Pow(1+rate, years)
+		}
+		return total
+	}
+
+	low, high := -0.9999, 1.0
+	if netValueAt(low) <= 0 {
+		return 0, false
+	}
+	for netValueAt(high) > 0 {
+		high *= 2
+		if high > 1e6 {
+			return 0, false
+		}
+	}
+
+	for range 200 {
+		mid := (low + high) / 2
+		if netValueAt(mid) > 0 {
+			low = mid
+		} else {
+			high = mid
+		}
+	}
+	return (low + high) / 2, true
 }
