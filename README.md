@@ -1,28 +1,26 @@
 # ETF Simulator
 
-Investment growth calculator using real historical data from Yahoo Finance. Supports forward projections with statistical confidence ranges and historical replay ("what if I had invested in SPY since 2010?").
+A web app that answers two questions about long-term ETF investing: what could my savings become, and what would have happened if I had started years ago? It uses real price history from Yahoo Finance, converted to euros, with a Go API and an Angular frontend.
 
-![ETF Simulator Screenshot](./docs/screenshot.png)
-
----
+![Simulation form and projected growth chart](./docs/screenshot.png)
 
 ## Features
 
 Four simulation modes:
 
-- **By Duration** — project growth over N years with pessimistic/median/optimistic ranges bootstrapped from real monthly returns
-- **By Target Date** — simulate until a specific date
-- **What If (Historical)** — replay a strategy on real daily prices from a chosen start date
-- **FIRE** — how much you need to stop working, the monthly saving to get there, and how saving more moves your retirement age
+- **By Duration**: project growth over N years with pessimistic/median/optimistic ranges bootstrapped from real monthly returns
+- **By Target Date**: simulate until a specific date
+- **What If (Historical)**: replay a strategy on real daily prices from a chosen start date
+- **FIRE**: how much you need to stop working, the monthly saving to get there, and how saving more moves your retirement age
 
 Other things it does:
 
-- ETF comparison — run two ETFs side by side on the same contributions
-- Custom portfolio — mix multiple ETFs with custom weights
-- Contribution growth — fixed annual increase in € or percentage
-- Today's € toggle — deflate projections to today's purchasing power (Fisher equation, 2.5% default)
-- Shareable URLs — full simulation state encoded in the URL, including the inflation toggle
-- Zoomable chart — click to expand with full daily resolution in What If mode
+- ETF comparison: run two ETFs side by side on the same contributions
+- Custom portfolio: mix multiple ETFs with custom weights
+- Contribution growth: fixed annual increase in € or percentage
+- Today's € toggle: deflate projections to today's purchasing power (Fisher equation, 2.5% default)
+- Shareable URLs: full simulation state encoded in the URL, including the inflation toggle
+- Zoomable chart: click to expand with full daily resolution in What If mode
 - Dark / light theme
 
 **11 supported ETFs** including UCITS-wrapped and Shariah-compliant options:
@@ -40,8 +38,6 @@ Other things it does:
 | IGDA.L | iShares MSCI World Islamic (UCITS, Shariah) |
 | AGG | US Aggregate Bond |
 | GLD | Gold |
-
----
 
 ## Quick Start
 
@@ -73,8 +69,6 @@ npm install
 npm start    # start dev server on :4200
 ```
 
----
-
 ## How It Works
 
 ### Statistical projections (By Duration / By Target Date)
@@ -92,11 +86,11 @@ For each month (starting with the current one), on every path:
 
 ### Historical replay (What If)
 
-The backend fetches daily prices, walks every trading day, applies your contribution on the first trading day of each month, and emits both a `DailyPoint[]` array (for the chart) and monthly snapshots (for the table). The result is a pixel-perfect replay of what your portfolio would have done. The annualized return is money-weighted (XIRR), so each contribution counts only for the time it was invested.
+The backend fetches daily prices, walks every trading day, applies your contribution on the first trading day of each month, and emits both a `DailyPoint[]` array (for the chart) and monthly snapshots (for the table). The result shows what your portfolio would have done, day by day. The annualized return is money-weighted (XIRR), so each contribution counts only for the time it was invested.
 
 ### FIRE plans
 
-Everything runs in today's euros: the ETF's EUR returns are deflated by euro-area inflation (HICP, from FRED). 2,000 bootstrapped lifetimes cover both the saving and the retirement years. Your **FIRE number** is what you need on the day you retire for your monthly spending to last until your end age in 95% of them (adjustable to 90% or 99%), and the **monthly saving** is what makes the whole plan succeed just as often — so bad markets before retirement count too.
+Everything runs in today's euros: the ETF's EUR returns are deflated by euro-area inflation (HICP, from FRED). 2,000 bootstrapped lifetimes cover both the saving and the retirement years. Your **FIRE number** is what you need on the day you retire for your monthly spending to last until your end age in 95% of them (adjustable to 90% or 99%), and the **monthly saving** is what makes the whole plan succeed just as often: so bad markets before retirement count too.
 
 ### Inflation adjustment
 
@@ -108,31 +102,21 @@ real_rate = (1 + nominal) / (1 + inflation) − 1
 
 The share URL encodes `real=1` so recipients see the same view you shared.
 
----
-
 ## Architecture
 
-```
-┌──────────────────────┐    HTTP    ┌──────────────────────────────┐
-│   Angular 21 SPA     │ ◄────────► │        Go REST API           │
-│   (Port 4200)        │            │        (Port 8080)           │
-│                      │            │                              │
-│  Simulation Form     │            │  Yahoo Finance Client        │
-│  Portfolio Builder   │            │  Rolling-return statistics   │
-│  Growth Chart        │            │  Historical simulation       │
-│  Results + Comparison│            │  Prometheus metrics          │
-└──────────────────────┘            └──────────────┬───────────────┘
-                                                   │
-                                                   ▼
-                                    ┌──────────────────────────┐
-                                    │   Yahoo Finance API      │
-                                    │   (daily price data)     │
-                                    └──────────────────────────┘
+```mermaid
+flowchart LR
+    U[Browser] --> F[Angular 21 app]
+    F -->|REST| B[Go API]
+    B -->|ETF prices, recent USD/EUR rates| Y[Yahoo Finance]
+    B -->|USD/EUR history, inflation| R[FRED]
+    P[Prometheus] -->|/metrics| B
+    G[Grafana] --> P
 ```
 
-Production runs on **Google Cloud Run** with CI/CD via **Cloud Build** (auto-deploy on push to `main`).
+Price history is fetched at startup and kept in memory, so there is no database to set up.
 
----
+The repository includes Terraform and Cloud Build configuration to deploy both services to Google Cloud Run. See [INFRA.md](INFRA.md). There is no public instance at the moment.
 
 ## API Reference
 
@@ -192,33 +176,26 @@ curl -X POST http://localhost:8080/api/v1/simulate/historical \
   }'
 ```
 
----
-
 ## Project Structure
 
-```
-├── backend/
-│   ├── cmd/api/            Entry point
-│   ├── internal/
-│   │   ├── config/         Env-driven config
-│   │   ├── handler/        HTTP handlers + simulation engine
-│   │   ├── marketdata/     Yahoo Finance client + IndexService
-│   │   ├── metrics/        Prometheus middleware
-│   │   └── server/         HTTP server + graceful shutdown
-│   └── sdk/                errors, logger
-│
-├── frontend/
-│   └── src/app/
-│       ├── core/           Models + services (ApiService, ThemeService)
-│       ├── features/       SimulationPage, form, results, chart, comparison
-│       └── shared/         CustomSelect, PortfolioAllocator, ThemeToggle
-│
-├── infra/                  Terraform (Cloud Run + Artifact Registry)
-├── docs/                   Screenshots
-└── docker-compose.yml
+| Path | Content |
+|------|---------|
+| `backend/cmd/api` | Entry point |
+| `backend/internal/handler` | HTTP handlers and simulation engine |
+| `backend/internal/marketdata` | Yahoo Finance and FRED clients, currency conversion, statistics |
+| `frontend/src/app/features` | Simulation page: form, results, chart, comparison |
+| `frontend/src/app/core` | Models and services |
+| `infra` | Terraform for Cloud Run and Artifact Registry |
+| `monitoring` | Prometheus and Grafana |
+
+## Tests
+
+```bash
+cd backend && make test
+cd frontend && npm test
 ```
 
----
+Some of the backend tests call Yahoo Finance and FRED, so they need network access.
 
 ## Configuration
 
@@ -233,12 +210,14 @@ curl -X POST http://localhost:8080/api/v1/simulate/historical \
 
 ### Frontend runtime config
 
-`frontend/src/assets/config.json` is loaded at boot — set `apiUrl` here. In Docker, `config.json.template` is populated by `envsubst` from `$API_URL`.
-
----
+`frontend/src/assets/config.json` is loaded at boot: set `apiUrl` here. In Docker, `config.json.template` is populated by `envsubst` from `$API_URL`.
 
 ## Adding a new ETF
 
 1. Append to `DefaultSupportedIndexes` in `backend/internal/marketdata/indexservice.go` (its Yahoo currency must be USD or EUR)
 2. Mirror it in `ETF_CATALOG` in `frontend/src/app/shared/etf-catalog.ts`
-3. Deploy — the backend fetches history automatically on startup
+3. Restart the backend, which fetches the price history on startup
+
+## Disclaimer
+
+This is a personal project, not financial advice. Past returns do not predict future ones.
